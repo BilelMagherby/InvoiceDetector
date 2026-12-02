@@ -1,0 +1,254 @@
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { createWorker } from 'tesseract.js';
+import { computeFileSha256 } from './hash';
+import { parseInvoiceText } from './invoiceParser';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+async function runTesseractOnSource(source, lang = 'eng+ara', onProgress) {
+  let worker = null;
+  try {
+    worker = await createWorker(lang, 1, {
+      logger: (m) => {
+        if (m.status === 'recognizing text' && typeof onProgress === 'function') {
+          onProgress('جاري قراءة النص محلياً (OCR)', Math.round((m.progress || 0) * 100));
+        }
+      },
+    });
+    const result = await worker.recognize(source);
+    return {
+      text: result?.data?.text || '',
+      confidence: typeof result?.data?.confidence === 'number' ? result?.data?.confidence : 0,
+    };
+  } finally {
+    if (worker) {
+      try {
+        await worker.terminate();
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+}
+
+async function extractSinglePdfPageText(page, pageNum, totalPages, settings, onProgress) {
+  if (typeof onProgress === 'function') {
+    onProgress(`قراءة صفحة ${pageNum} من ${totalPages}`, Math.round((pageNum / totalPages) * 40));
+  }
+  const textContent = await page.getTextContent();
+
+  // Sort items top-to-bottom (Y descending in PDF space), grouping items within 6pt into rows,
+  // then left-to-right (X ascending) within each row so label & amount stay together.
+  const rawItems = textContent.items
+    .filter((item) => 'str' in item && item.str && item.str.trim() !== '')
+    .map((item) => ({
+      str: item.str,
+      x: item.transform ? item.transform[4] : 0,
+      y: item.transform ? item.transform[5] : 0,
+    }))
+    .sort((a, b) => {
+      if (Math.abs(b.y - a.y) > 6) return b.y - a.y;
+      return a.x - b.x;
+    });
+
+  const rows = [];
+  for (const item of rawItems) {
+    const lastRow = rows[rows.length - 1];
+    if (lastRow && Math.abs(lastRow.y - item.y) <= 6) {
+      lastRow.items.push(item);
+    } else {
+      rows.push({ y: item.y, items: [item] });
+    }
+  }
+
+  const pageLines = rows.map((row) =>
+    row.items
+      .slice()
+      .sort((a, b) => a.x - b.x)
+      .map((it) => it.str)
+      .join(' ')
+  );
+  const nativeText = pageLines.join('\n').trim();
+
+  const minNative = Number(settings.minTextLengthForPdfNative ?? 40);
+  if (nativeText.length >= minNative) {
+    return {
+      rawText: nativeText,
+      ocrConfidence: 95,
+      extractionMethod: 'PDF.js',
+    };
+  }
+
+  // Fallback to high-DPI canvas + Tesseract OCR for scanned page
+  const viewport = page.getViewport({ scale: 2.5 });
+  const canvas = document.createElement('canvas');
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+  const ctx = canvas.getContext('2d');
+  await page.render({ canvasContext: ctx, viewport }).promise;
+
+  const res = await runTesseractOnSource(
+    canvas,
+    settings.ocrLanguage || 'eng+ara',
+    (stage, pct) => {
+      if (typeof onProgress === 'function') {
+        onProgress(`${stage} (صفحة ${pageNum}/${totalPages})`, 40 + Math.round(pct * 0.55));
+      }
+    }
+  );
+  return {
+    rawText: res.text.trim() || nativeText,
+    ocrConfidence: res.confidence,
+    extractionMethod: 'PDF.js + Tesseract OCR',
+  };
+}
+
+/**
+ * Processes an uploaded PDF or image locally.
+ * When `splitPdfPages` is true and a PDF has multiple pages, returns one extracted item per page.
+ */
+export async function processDocumentFile(file, settings, onProgress, splitPdfPages = false) {
+  if (typeof onProgress === 'function') onProgress('حساب البصمة الرقمية SHA-256', 5);
+  const fileHash = await computeFileSha256(file);
+  const vatRate = Number(settings.vatRate ?? 0.15);
+
+  const isPdf =
+    file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+
+  if (isPdf) {
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
+      const pageCount = pdf.numPages;
+
+      if (splitPdfPages && pageCount > 1) {
+        const results = [];
+        for (let p = 1; p <= pageCount; p += 1) {
+          const page = await pdf.getPage(p);
+          const pageRes = await extractSinglePdfPageText(
+            page,
+            p,
+            pageCount,
+            settings,
+            onProgress
+          );
+          const pageFileName = `${file.name} (ص${p})`;
+          const parsed = parseInvoiceText(
+            pageRes.rawText,
+            pageFileName,
+            pageRes.ocrConfidence,
+            vatRate
+          );
+          results.push({
+            fileHash: `${fileHash}_p${p}`,
+            fileName: pageFileName,
+            fileType: 'application/pdf',
+            fileSize: file.size,
+            pageCount: 1,
+            rawText: pageRes.rawText,
+            ocrConfidence: pageRes.ocrConfidence,
+            extractionMethod: pageRes.extractionMethod,
+            ...parsed,
+          });
+        }
+        return results;
+      }
+
+      // Single document across pages
+      let combinedText = '';
+      let totalConf = 0;
+      let method = 'PDF.js';
+      const maxPages = Math.min(pageCount, 5);
+      for (let p = 1; p <= maxPages; p += 1) {
+        const page = await pdf.getPage(p);
+        const pageRes = await extractSinglePdfPageText(
+          page,
+          p,
+          maxPages,
+          settings,
+          onProgress
+        );
+        combinedText += pageRes.rawText + '\n';
+        totalConf += pageRes.ocrConfidence;
+        if (pageRes.extractionMethod.includes('OCR')) method = pageRes.extractionMethod;
+      }
+
+      const avgConf = maxPages > 0 ? Math.round(totalConf / maxPages) : 0;
+      const parsed = parseInvoiceText(combinedText.trim(), file.name, avgConf, vatRate);
+      if (typeof onProgress === 'function') onProgress('اكتملت المعالجة', 100);
+      return [
+        {
+          fileHash,
+          fileName: file.name,
+          fileType: file.type || 'application/pdf',
+          fileSize: file.size,
+          pageCount,
+          rawText: combinedText.trim(),
+          ocrConfidence: avgConf,
+          extractionMethod: method,
+          ...parsed,
+        },
+      ];
+    } catch (err) {
+      const parsed = parseInvoiceText('', file.name, 0, vatRate);
+      return [
+        {
+          fileHash,
+          fileName: file.name,
+          fileType: file.type || 'application/pdf',
+          fileSize: file.size,
+          pageCount: 1,
+          rawText: '',
+          ocrConfidence: 0,
+          extractionMethod: 'تعذرت قراءة PDF',
+          ocrError: err?.message || 'PDF extraction error',
+          ...parsed,
+          needsManualReview: true,
+        },
+      ];
+    }
+  }
+
+  // Image file
+  let rawText = '';
+  let ocrConfidence = 0;
+  let ocrError = null;
+  const url = URL.createObjectURL(file);
+  try {
+    const res = await runTesseractOnSource(
+      url,
+      settings.ocrLanguage || 'eng+ara',
+      (stage, pct) => {
+        if (typeof onProgress === 'function') {
+          onProgress(stage, 15 + Math.round(pct * 0.75));
+        }
+      }
+    );
+    rawText = res.text;
+    ocrConfidence = res.confidence;
+  } catch (err) {
+    ocrError = err?.message || 'Image OCR failed';
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+
+  const parsed = parseInvoiceText(rawText, file.name, ocrConfidence, vatRate);
+  if (ocrError) parsed.needsManualReview = true;
+  if (typeof onProgress === 'function') onProgress('اكتملت المعالجة', 100);
+
+  return [
+    {
+      fileHash,
+      fileName: file.name,
+      fileType: file.type || 'image/jpeg',
+      fileSize: file.size,
+      pageCount: 1,
+      rawText,
+      ocrConfidence,
+      extractionMethod: 'Tesseract OCR',
+      ocrError,
+      ...parsed,
+    },
+  ];
+}

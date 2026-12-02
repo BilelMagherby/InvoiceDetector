@@ -1,0 +1,705 @@
+import {
+  AUDIT_STATUSES,
+  DEFAULT_SETTINGS,
+  DUPLICATE_FLAGS,
+} from '../constants/auditConstants';
+import { formatDateDdMmYyyy, round2, toNumericOrNull } from '../utils/formatters';
+
+function normalizeStr(v = '') {
+  return String(v || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isValidIsoDate(dateStr) {
+  if (!dateStr || typeof dateStr !== 'string') return false;
+  const m = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
+
+export function getArabicStatusLabel(doc) {
+  const status = doc.auditStatus;
+  const occ = doc.duplicateOccurrences || 1;
+  const dupSuffix =
+    occ === 2 ? 'مكررة مرتين' : occ > 2 ? `مكررة ${occ} مرات` : '';
+
+  if (status === AUDIT_STATUSES.DUPLICATE) {
+    return 'مكررة (مستبعدة)';
+  }
+  if (status === AUDIT_STATUSES.INCOMPLETE) {
+    if (dupSuffix) return `ناقصة و${dupSuffix}`;
+    const isPos =
+      doc.documentType === 'POS Receipt' ||
+      doc.documentType === 'Mada Receipt' ||
+      doc.documentType === 'Payment Receipt';
+    return isPos ? 'ناقصة (بدون فاتورة)' : 'ناقصة';
+  }
+  if (status === AUDIT_STATUSES.NEEDS_REVIEW) {
+    return 'تحتاج مراجعة';
+  }
+  const notes = [];
+  if (dupSuffix) notes.push(dupSuffix);
+  if (doc.hasDifferentCustomer) notes.push('عميل مختلف');
+  if (doc.yearAnomalyNote) notes.push('ملاحظة سنة');
+  return notes.length > 0 ? `مكتملة (${notes.join('، ')})` : 'مكتملة';
+}
+
+export function translateDocTypeAr(docType) {
+  switch (docType) {
+    case 'Tax Invoice':
+      return 'فاتورة ضريبية';
+    case 'Simplified Tax Invoice':
+      return 'فاتورة مبسطة';
+    case 'POS Receipt':
+    case 'Mada Receipt':
+      return 'إيصال نقاط بيع';
+    case 'Payment Receipt':
+      return 'إيصال سداد';
+    default:
+      return 'وثيقة غير مصنفة';
+  }
+}
+
+export function validateVatNumberFormat(vatNumber, settings = DEFAULT_SETTINGS) {
+  const cleaned = String(vatNumber || '').trim();
+  if (!cleaned) {
+    return { present: false, formatValid: false, message: 'الرقم الضريبي غير مذكور.' };
+  }
+
+  const expectedLen = Number(settings.vatNumberLength) || 15;
+  const regexStr = settings.vatNumberRegex || `^3\\d{${expectedLen - 2}}3$`;
+  let regex;
+  try {
+    regex = new RegExp(regexStr);
+  } catch {
+    regex = new RegExp(`^\\d{${expectedLen}}$`);
+  }
+
+  if (cleaned.length < expectedLen) {
+    return {
+      present: true,
+      formatValid: false,
+      message: `الرقم الضريبي غير مكتمل (${cleaned.length} خانة بدلاً من ${expectedLen}).`,
+    };
+  }
+
+  if (!regex.test(cleaned)) {
+    return {
+      present: true,
+      formatValid: false,
+      message: `صيغة الرقم الضريبي لا تطابق القاعدة المحلية (${regexStr}).`,
+    };
+  }
+
+  return {
+    present: true,
+    formatValid: true,
+    message: 'صيغة الرقم الضريبي صحيحة محلياً.',
+  };
+}
+
+/**
+ * Evaluates a single document against earlier documents in chronological/import order.
+ */
+export function auditSingleDocument(doc, earlierDocs = [], settings = DEFAULT_SETTINGS, indexInList = 0) {
+  const vatRate = Number(settings.vatRate ?? 0.15);
+  const tolerance = Number(settings.roundingTolerance ?? 0.05);
+  const currentYear = new Date().getFullYear();
+
+  const amountHT = toNumericOrNull(doc.amountHT);
+  const vatAmount = toNumericOrNull(doc.vatAmount);
+  const totalTTC = toNumericOrNull(doc.totalTTC);
+
+  const discrepancies = [];
+  const missingFields = [];
+  const warnings = [];
+  const rowLabel = `#${indexInList + 1} (${doc.fileName})`;
+
+  if (!doc.supplierName || !doc.supplierName.trim()) {
+    missingFields.push('اسم المزود');
+  }
+  if (!doc.supplierVat || !doc.supplierVat.trim()) {
+    missingFields.push('الرقم الضريبي');
+  }
+  if (!doc.invoiceNumber || !doc.invoiceNumber.trim()) {
+    missingFields.push('رقم الفاتورة / الإيصال');
+  }
+  if (!doc.date || !doc.date.trim()) {
+    missingFields.push('تاريخ العملية');
+  }
+  if (amountHT === null || vatAmount === null) {
+    missingFields.push('تفصيل الضريبة (HT / VAT)');
+  }
+  if (totalTTC === null) {
+    missingFields.push('المجموع (TTC)');
+  }
+
+  const isPosOrPaymentReceipt =
+    doc.documentType === 'POS Receipt' ||
+    doc.documentType === 'Mada Receipt' ||
+    doc.documentType === 'Payment Receipt';
+
+  const supplierVatCheck = validateVatNumberFormat(doc.supplierVat, settings);
+  if (supplierVatCheck.present && !supplierVatCheck.formatValid) {
+    discrepancies.push(supplierVatCheck.message);
+  }
+
+  // Date & year checks
+  let dateValid = true;
+  let yearAnomalyNote = '';
+  if (doc.date && doc.date.trim()) {
+    if (!isValidIsoDate(doc.date.trim())) {
+      dateValid = false;
+      discrepancies.push(`تاريخ غير صحيح ("${doc.date}").`);
+    } else {
+      const year = Number(doc.date.slice(0, 4));
+      if (year < currentYear - 1 || year > currentYear + 1) {
+        yearAnomalyNote = `سُجل التاريخ بسنة ${formatDateDdMmYyyy(doc.date)} (ملاحظة سنة غير معتادة).`;
+        warnings.push(yearAnomalyNote);
+      }
+    }
+  }
+
+  if (doc.printDate && doc.printDate.trim() && doc.date && isValidIsoDate(doc.date.trim())) {
+    if (isValidIsoDate(doc.printDate.trim()) && doc.printDate < doc.date) {
+      discrepancies.push(
+        `تاريخ الطباعة (${formatDateDdMmYyyy(doc.printDate)}) أقدم من تاريخ العملية (${formatDateDdMmYyyy(doc.date)}).`
+      );
+    }
+  }
+
+  // Customer vs Company Details Check
+  const compName = normalizeStr(settings.companyName);
+  const compVat = normalizeStr(settings.companyVat);
+  const custName = normalizeStr(doc.customerName);
+  const custVat = normalizeStr(doc.customerVat);
+  let customerMismatchNote = '';
+
+  if (compVat && custVat && compVat !== custVat) {
+    customerMismatchNote = `الرقم الضريبي للعميل (${doc.customerVat}) يختلف عن الرقم الضريبي للشركة (${settings.companyVat}).`;
+    warnings.push(customerMismatchNote);
+  } else if (
+    compName &&
+    compName !== 'المشروع العام' &&
+    custName &&
+    !custName.includes(compName) &&
+    !compName.includes(custName)
+  ) {
+    customerMismatchNote = `اسم العميل ("${doc.customerName}") يختلف عن اسم الشركة (${settings.companyName}).`;
+    warnings.push(customerMismatchNote);
+  }
+
+  // Financial verification
+  let expectedVat = null;
+  let vatDifference = null;
+  let totalDifference = null;
+  let effectiveVatRate = null;
+
+  if (amountHT !== null) {
+    expectedVat = round2(amountHT * vatRate);
+  }
+
+  if (amountHT !== null && vatAmount !== null) {
+    if (amountHT > 0) {
+      effectiveVatRate = round2((vatAmount / amountHT) * 100);
+    }
+    vatDifference = round2(vatAmount - expectedVat);
+    if (vatAmount > 0 && Math.abs(vatDifference) > tolerance) {
+      discrepancies.push(
+        `فرق في الضريبة: المتوقع ${expectedVat.toFixed(2)} (${(vatRate * 100).toFixed(0)}%) مقابل ${vatAmount.toFixed(2)}.`
+      );
+    }
+  }
+
+  if (amountHT !== null && vatAmount !== null && totalTTC !== null) {
+    const computedTTC = round2(amountHT + vatAmount);
+    totalDifference = round2(totalTTC - computedTTC);
+    if (Math.abs(totalDifference) > tolerance) {
+      discrepancies.push(
+        `عدم تطابق الإجمالي: HT (${amountHT.toFixed(2)}) + VAT (${vatAmount.toFixed(2)}) = ${computedTTC.toFixed(2)} بينما TTC هو ${totalTTC.toFixed(2)}.`
+      );
+    }
+  }
+
+  // Automatic Duplicate Detection against earlier docs
+  let duplicateFlag = doc.duplicateFlag || DUPLICATE_FLAGS.NONE;
+  let duplicateOfId = doc.duplicateOfId || null;
+  let duplicateOfRef = doc.duplicateOfRef || '';
+
+  if (duplicateFlag !== DUPLICATE_FLAGS.CLEARED) {
+    duplicateFlag = DUPLICATE_FLAGS.NONE;
+    duplicateOfId = null;
+    duplicateOfRef = '';
+
+    if (doc.fileHash) {
+      const hashMatch = earlierDocs.find((p) => p.fileHash && p.fileHash === doc.fileHash);
+      if (hashMatch) {
+        duplicateFlag = DUPLICATE_FLAGS.SHA256;
+        duplicateOfId = hashMatch.id;
+        duplicateOfRef = `${hashMatch.fileName}${hashMatch.invoiceNumber ? ` (${hashMatch.invoiceNumber})` : ''}`;
+      }
+    }
+
+    if (duplicateFlag === DUPLICATE_FLAGS.NONE) {
+      const bizMatch = earlierDocs.find((p) => {
+        const sameInv =
+          doc.invoiceNumber &&
+          p.invoiceNumber &&
+          normalizeStr(doc.invoiceNumber) === normalizeStr(p.invoiceNumber);
+        const sameVat =
+          doc.supplierVat &&
+          p.supplierVat &&
+          normalizeStr(doc.supplierVat) === normalizeStr(p.supplierVat);
+        const sameSupplier =
+          doc.supplierName &&
+          p.supplierName &&
+          normalizeStr(doc.supplierName) === normalizeStr(p.supplierName);
+        const sameDate = doc.date && p.date && doc.date === p.date;
+        const pTotal = toNumericOrNull(p.totalTTC);
+        const sameAmount =
+          totalTTC !== null && pTotal !== null && Math.abs(totalTTC - pTotal) <= tolerance;
+
+        if (sameInv && (sameVat || sameSupplier)) return true;
+        if ((sameVat || sameSupplier) && sameDate && sameAmount) return true;
+        return false;
+      });
+
+      if (bizMatch) {
+        duplicateFlag = DUPLICATE_FLAGS.BUSINESS;
+        duplicateOfId = bizMatch.id;
+        duplicateOfRef = `${bizMatch.fileName}${bizMatch.invoiceNumber ? ` (${bizMatch.invoiceNumber})` : ''}`;
+      }
+    }
+  }
+
+  const isDuplicate =
+    duplicateFlag === DUPLICATE_FLAGS.SHA256 ||
+    duplicateFlag === DUPLICATE_FLAGS.BUSINESS;
+
+  let auditStatus;
+  if (isDuplicate) {
+    auditStatus = AUDIT_STATUSES.DUPLICATE;
+  } else if (doc.manualVerified && discrepancies.length === 0) {
+    auditStatus = AUDIT_STATUSES.COMPLETE;
+  } else if (doc.manualOverride && doc.auditStatus) {
+    auditStatus = doc.auditStatus;
+  } else if (
+    discrepancies.length > 0 ||
+    !dateValid ||
+    doc.needsManualReview ||
+    doc.documentType === 'Unknown Document'
+  ) {
+    auditStatus = AUDIT_STATUSES.NEEDS_REVIEW;
+  } else if (missingFields.length > 0 || isPosOrPaymentReceipt) {
+    auditStatus = AUDIT_STATUSES.INCOMPLETE;
+  } else {
+    auditStatus = AUDIT_STATUSES.COMPLETE;
+  }
+
+  const allNotes = [
+    ...(isDuplicate ? [`مكرر للملف: ${duplicateOfRef}`] : []),
+    ...discrepancies,
+    ...missingFields.map((f) => `ناقص: ${f}`),
+    ...warnings,
+  ];
+
+  return {
+    auditStatus,
+    duplicateFlag,
+    duplicateOfId,
+    duplicateOfRef,
+    missingFields,
+    yearAnomalyNote,
+    customerMismatchNote,
+    auditNotes: allNotes.length > 0 ? allNotes.join(' | ') : 'جميع الفحوصات مكتملة ومتطابقة.',
+    auditDetails: {
+      expectedVat,
+      vatDifference,
+      totalDifference,
+      effectiveVatRate,
+      supplierVatCheck,
+      dateValid,
+      discrepancies,
+      warnings,
+      rowLabel,
+    },
+  };
+}
+
+/**
+ * Runs audit across all documents in chronological/import order,
+ * and computes `duplicateOccurrences` on each original unique document (e.g. "مكررة مرتين").
+ */
+export function auditAllDocuments(docs = [], settings = DEFAULT_SETTINGS) {
+  const ordered = docs.slice().sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+  const auditedAscending = [];
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    const doc = ordered[i];
+    const result = auditSingleDocument(doc, auditedAscending, settings, i);
+    auditedAscending.push({
+      ...doc,
+      ...result,
+      duplicateOccurrences: 1,
+    });
+  }
+
+  // Count how many times each unique document was duplicated
+  const dupCountByOriginal = new Map();
+  for (const d of auditedAscending) {
+    if (d.auditStatus === AUDIT_STATUSES.DUPLICATE && d.duplicateOfId) {
+      dupCountByOriginal.set(d.duplicateOfId, (dupCountByOriginal.get(d.duplicateOfId) || 1) + 1);
+    }
+  }
+
+  // Also detect cross-invoice customer divergence across unique Tax Invoices
+  const uniqueTaxCustomers = new Map();
+  for (const d of auditedAscending) {
+    if (d.auditStatus === AUDIT_STATUSES.DUPLICATE) continue;
+    const isTaxDoc =
+      d.documentType === 'Tax Invoice' || d.documentType === 'Simplified Tax Invoice';
+    if (isTaxDoc && (d.customerName || d.customerVat)) {
+      const key = `${normalizeStr(d.customerName)}|${normalizeStr(d.customerVat)}`;
+      if (!uniqueTaxCustomers.has(key)) {
+        uniqueTaxCustomers.set(key, {
+          customerName: d.customerName || 'غير محدد',
+          customerVat: d.customerVat || 'غير مذكور',
+          docIds: [],
+        });
+      }
+      uniqueTaxCustomers.get(key).docIds.push(d.id);
+    }
+  }
+
+  const hasMultipleCustomers = uniqueTaxCustomers.size > 1;
+  // Mark minority/secondary customer docs so table status shows (عميل مختلف)
+  const customerGroups = Array.from(uniqueTaxCustomers.values());
+  const secondaryCustomerDocIds = new Set();
+  if (hasMultipleCustomers && customerGroups.length > 1) {
+    for (let g = 1; g < customerGroups.length; g += 1) {
+      customerGroups[g].docIds.forEach((id) => secondaryCustomerDocIds.add(id));
+    }
+  }
+
+  const mapById = new Map();
+  for (const d of auditedAscending) {
+    const occ = dupCountByOriginal.get(d.id) || 1;
+    const hasDifferentCustomer = secondaryCustomerDocIds.has(d.id) || Boolean(d.customerMismatchNote);
+    mapById.set(d.id, {
+      ...d,
+      duplicateOccurrences: occ,
+      hasDifferentCustomer,
+    });
+  }
+
+  return docs.map((d) => mapById.get(d.id) || d);
+}
+
+/**
+ * Computes exact Arabic report overview matching the reference PDF structure:
+ * - Section 1: Unique Transactions Table + Footer Totals + Footnote
+ * - Section 2: Discrepancies & Missing Documents (Grouped Arabic bullets)
+ * - Section 3: Final Audit Summary & Clarification Questions
+ */
+export function computeFinancialAuditOverview(docs = [], settings = DEFAULT_SETTINGS) {
+  const currency = settings.currency || 'ر.س';
+  const totalImportedDocuments = docs.length;
+  const uniqueDocs = docs.filter((d) => d.auditStatus !== AUDIT_STATUSES.DUPLICATE);
+  const duplicateDocs = docs.filter((d) => d.auditStatus === AUDIT_STATUSES.DUPLICATE);
+
+  let totalExpensesTTC = 0;
+  let totalAmountBeforeVatHT = 0;
+  let totalVAT = 0;
+
+  let completeTaxInvoices = 0;
+  let incompleteReceipts = 0;
+  let needsReviewCount = 0;
+
+  let expensesSupportedByTaxInvoices = 0;
+  let expensesSupportedOnlyByPosReceipts = 0;
+  let totalVerifiedVAT = 0;
+  let taxInvoicesWithVatTTC = 0;
+
+  let taxInvoicesCount = 0;
+  let posReceiptsCount = 0;
+
+  const posRowNumbers = [];
+  const missingVatDocs = [];
+  const missingInvNumDocs = [];
+  const inconsistentCalcDocs = [];
+  const dateIssueDocs = [];
+  const missingPaymentDocs = [];
+  const bankTransferCheckDocs = [];
+
+  // Map unique index (1..N)
+  const uniqueIndexById = new Map();
+  uniqueDocs.forEach((d, idx) => uniqueIndexById.set(d.id, idx + 1));
+
+  const customerSummaryList = [];
+  const seenCustomerKeys = new Set();
+
+  uniqueDocs.forEach((doc, idx) => {
+    const rowNum = idx + 1;
+    const ht = toNumericOrNull(doc.amountHT);
+    const vat = toNumericOrNull(doc.vatAmount);
+    const ttc = toNumericOrNull(doc.totalTTC);
+
+    if (ttc !== null) {
+      totalExpensesTTC += ttc;
+    }
+
+    if (ht !== null && vat !== null) {
+      totalAmountBeforeVatHT += ht;
+      totalVAT += vat;
+      taxInvoicesWithVatTTC += ttc !== null ? ttc : round2(ht + vat) ?? 0;
+    }
+
+    const isTaxDoc =
+      doc.documentType === 'Tax Invoice' || doc.documentType === 'Simplified Tax Invoice';
+
+    if (isTaxDoc) {
+      taxInvoicesCount += 1;
+      if (ttc !== null) expensesSupportedByTaxInvoices += ttc;
+    } else {
+      posReceiptsCount += 1;
+      posRowNumbers.push(rowNum);
+      if (ttc !== null) expensesSupportedOnlyByPosReceipts += ttc;
+    }
+
+    if (doc.auditStatus === AUDIT_STATUSES.COMPLETE) {
+      completeTaxInvoices += 1;
+      if (vat !== null) totalVerifiedVAT += vat;
+    } else if (doc.auditStatus === AUDIT_STATUSES.INCOMPLETE) {
+      incompleteReceipts += 1;
+    } else if (doc.auditStatus === AUDIT_STATUSES.NEEDS_REVIEW) {
+      needsReviewCount += 1;
+    }
+
+    if (!doc.supplierVat) missingVatDocs.push({ rowNum, doc });
+    if (!doc.invoiceNumber) missingInvNumDocs.push({ rowNum, doc });
+    if (
+      doc.auditDetails?.discrepancies?.some(
+        (msg) => msg.includes('الضريبة') || msg.includes('الإجمالي')
+      )
+    ) {
+      inconsistentCalcDocs.push({ rowNum, doc });
+    }
+    if (!doc.auditDetails?.dateValid || doc.yearAnomalyNote || !doc.date) {
+      dateIssueDocs.push({ rowNum, doc });
+    }
+    if (
+      (!doc.paymentMethod || doc.paymentMethod === 'غير محدد') &&
+      (!doc.paymentStatus || doc.paymentStatus === 'غير محدد')
+    ) {
+      missingPaymentDocs.push({ rowNum, doc });
+    } else if (!doc.paymentMethod || doc.paymentMethod === 'غير محدد') {
+      missingPaymentDocs.push({ rowNum, doc });
+    }
+    if (doc.paymentMethod && doc.paymentMethod.includes('تحويل بنكي')) {
+      bankTransferCheckDocs.push({ rowNum, doc });
+    }
+
+    if (isTaxDoc && (doc.customerName || doc.customerVat)) {
+      const cKey = `${normalizeStr(doc.customerName)}|${normalizeStr(doc.customerVat)}`;
+      if (!seenCustomerKeys.has(cKey)) {
+        seenCustomerKeys.add(cKey);
+        customerSummaryList.push({
+          rowNum,
+          docName: doc.fileName,
+          customerName: doc.customerName || 'غير محدد',
+          customerVat: doc.customerVat || 'غير مذكور',
+        });
+      }
+    }
+  });
+
+  // Build Section 2: Arabic Diagnostic Bullets (matching the reference PDF style!)
+  const diagnosticBullets = [];
+
+  if (duplicateDocs.length > 0) {
+    const dupItemsText = duplicateDocs
+      .map(
+        (d) =>
+          `${d.fileName} (${d.supplierName || 'غير محدد'}: ${
+            d.totalTTC !== null && d.totalTTC !== undefined
+              ? `${Number(d.totalTTC).toFixed(2)} ${currency}`
+              : 'غير محدد'
+          })`
+      )
+      .join('، و');
+    diagnosticBullets.push({
+      id: 'duplicates',
+      title: `استبعاد ${duplicateDocs.length} ملفات مكررة (Duplicates):`,
+      body: `تم رصد ${duplicateDocs.length} ملفات مطابقة لوثائق سابقة واستبعادها من الحساب لتجنب الازدواجية، وهي: ${dupItemsText}.`,
+    });
+  }
+
+  if (posRowNumbers.length > 0) {
+    diagnosticBullets.push({
+      id: 'missing-tax-invoices',
+      title: `غياب الفواتير الضريبية لـ ${posRowNumbers.length} عمليات (إيصالات نقاط بيع/مدى فقط):`,
+      body: `الملفات رقم (${posRowNumbers.join('، ')}) بإجمالي ${totalOfPosFormatted(
+        expensesSupportedOnlyByPosReceipts,
+        currency
+      )} هي إيصالات نقاط بيع (POS) أو مدى وتفتقر للرقم الضريبي للمزود وتفصيل ضريبة القيمة المضافة (%15).`,
+    });
+  }
+
+  if (customerSummaryList.length > 1) {
+    const details = customerSummaryList
+      .map(
+        (c) =>
+          `فاتورة رقم ${c.rowNum} (${c.docName}) صادرة باسم العميل ${c.customerName} (الرقم الضريبي: ${c.customerVat})`
+      )
+      .join('، بينما ');
+    diagnosticBullets.push({
+      id: 'customer-divergence',
+      title: 'تباين بيانات العميل في الفواتير الضريبية:',
+      body: `${details}.`,
+    });
+  } else if (uniqueDocs.some((d) => d.customerMismatchNote)) {
+    const mismatches = uniqueDocs
+      .filter((d) => d.customerMismatchNote)
+      .map((d) => `فاتورة رقم ${uniqueIndexById.get(d.id)} (${d.fileName}): ${d.customerMismatchNote}`)
+      .join(' ');
+    diagnosticBullets.push({
+      id: 'customer-company-mismatch',
+      title: 'تباين بيانات العميل مع بيانات الشركة:',
+      body: mismatches,
+    });
+  }
+
+  if (inconsistentCalcDocs.length > 0) {
+    diagnosticBullets.push({
+      id: 'calc-mismatch',
+      title: `تباين في الحسابات المالية (${inconsistentCalcDocs.length}):`,
+      body: inconsistentCalcDocs
+        .map(
+          ({ rowNum, doc }) =>
+            `الملف رقم ${rowNum} (${doc.fileName}): ${doc.auditDetails.discrepancies.join(' ')}`
+        )
+        .join(' | '),
+    });
+  }
+
+  if (missingInvNumDocs.length > 0) {
+    diagnosticBullets.push({
+      id: 'missing-inv-num',
+      title: `غياب رقم الفاتورة / الإيصال (${missingInvNumDocs.length}):`,
+      body: `الملفات رقم (${missingInvNumDocs.map((x) => x.rowNum).join('، ')}) لا تحتوي على رقم فاتورة أو مرجع واضح.`,
+    });
+  }
+
+  // Technical & formatting notes (year anomalies, bank transfer proofs, missing payment method)
+  const techNotes = [];
+  for (const { rowNum, doc } of dateIssueDocs) {
+    if (doc.yearAnomalyNote) {
+      techNotes.push(`في فاتورة ${doc.supplierName || doc.fileName} (رقم ${rowNum}) ${doc.yearAnomalyNote}`);
+    } else if (!doc.date) {
+      techNotes.push(`الملف رقم ${rowNum} (${doc.fileName}) يفتقر إلى تاريخ العملية.`);
+    } else if (!doc.auditDetails?.dateValid) {
+      techNotes.push(`الملف رقم ${rowNum} (${doc.fileName}) يحتوي على تاريخ غير صالح (${doc.date}).`);
+    }
+  }
+  for (const { rowNum, doc } of bankTransferCheckDocs) {
+    techNotes.push(
+      `يُفضل إرفاق إشعار التحويل البنكي لفاتورة ${doc.supplierName || doc.fileName} رقم ${rowNum} (${
+        doc.totalTTC !== null ? `${Number(doc.totalTTC).toFixed(2)} ${currency}` : 'غير محدد'
+      }).`
+    );
+  }
+  for (const { rowNum, doc } of missingPaymentDocs) {
+    techNotes.push(
+      `إثبات طريقة الدفع غير محدد للملف رقم ${rowNum} (${doc.supplierName || doc.fileName}${
+        doc.totalTTC !== null ? `: ${Number(doc.totalTTC).toFixed(2)} ${currency}` : ''
+      }).`
+    );
+  }
+
+  if (techNotes.length > 0) {
+    diagnosticBullets.push({
+      id: 'technical-notes',
+      title: 'ملاحظات شكلية وتقنية:',
+      body: techNotes.join(' '),
+    });
+  }
+
+  // Clarification questions (Section 3)
+  const confirmationQuestions = [];
+  if (customerSummaryList.length > 1) {
+    const names = customerSummaryList.map((c) => c.customerName).join(' و');
+    confirmationQuestions.push(
+      `هل تُصنف هذه المصاريف ضمن مشروع واحد مشترك أم تُفصل بين ${names}؟`
+    );
+  }
+  if (posRowNumbers.length > 0) {
+    confirmationQuestions.push(
+      `هل تتوفر الفواتير الضريبية للإيصالات الـ ${posRowNumbers.length} الخاصة بنقاط البيع (بإجمالي ${totalOfPosFormatted(
+        expensesSupportedOnlyByPosReceipts,
+        currency
+      )})؟`
+    );
+  }
+  if (inconsistentCalcDocs.length > 0) {
+    confirmationQuestions.push(
+      `يرجى مراجعة وتأكيد الفروقات الحسابية في ${inconsistentCalcDocs.length} فاتورة (${inconsistentCalcDocs
+        .map((x) => `#${x.rowNum}`)
+        .join('، ')}).`
+    );
+  }
+  if (duplicateDocs.length > 0) {
+    confirmationQuestions.push(
+      `تم استبعاد ${duplicateDocs.length} ملفات مكررة تلقائياً؛ هل يلزم حذفها نهائياً أم الإبقاء عليها للأرشفة؟`
+    );
+  }
+
+  return {
+    uniqueDocs,
+    duplicateDocs,
+    diagnosticBullets,
+    summaryCards: {
+      totalImportedDocuments,
+      uniqueTransactions: uniqueDocs.length,
+      duplicateDocuments: duplicateDocs.length,
+      totalExpensesTTC: round2(totalExpensesTTC) ?? 0,
+      totalAmountBeforeVatHT: round2(totalAmountBeforeVatHT) ?? 0,
+      totalVAT: round2(totalVAT) ?? 0,
+      completeTaxInvoices,
+      incompleteReceipts,
+      needsReviewCount,
+      taxInvoicesCount,
+      posReceiptsCount,
+    },
+    finalSummary: {
+      totalImportedFiles: totalImportedDocuments,
+      uniqueTransactions: uniqueDocs.length,
+      duplicateFilesExcluded: duplicateDocs.length,
+      totalNetExpenses: round2(totalExpensesTTC) ?? 0,
+      expensesSupportedByTaxInvoices: round2(expensesSupportedByTaxInvoices) ?? 0,
+      expensesSupportedOnlyByPosReceipts: round2(expensesSupportedOnlyByPosReceipts) ?? 0,
+      taxInvoicesWithVatTTC: round2(taxInvoicesWithVatTTC) ?? 0,
+      totalVerifiedVAT: round2(totalVerifiedVAT) ?? 0,
+      completeInvoicesCount: completeTaxInvoices,
+      incompleteDocumentsCount: incompleteReceipts,
+      needsReviewCount,
+      confirmationQuestions,
+    },
+  };
+}
+
+function totalOfPosFormatted(val, currency) {
+  return `${(round2(val) ?? 0).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ${currency}`;
+}
