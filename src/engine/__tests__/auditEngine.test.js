@@ -10,6 +10,7 @@ import {
   validateVatNumberFormat,
 } from '../auditEngine';
 import { classifyDocument } from '../documentClassifier';
+import { normalizeGeminiRecord } from '../geminiExtractor';
 import { parseInvoiceText } from '../invoiceParser';
 
 describe('Document Classifier', () => {
@@ -167,5 +168,109 @@ describe('Exact Reference PDF Financial Audit Totals', () => {
     expect(overview.finalSummary.expensesSupportedOnlyByPosReceipts).toBe(453.11);
     expect(overview.summaryCards.taxInvoicesCount).toBe(6);
     expect(overview.summaryCards.posReceiptsCount).toBe(8);
+  });
+});
+
+describe('Accounting workspace duplicate scope', () => {
+  it('does not compare invoices across groups or accounting periods', () => {
+    const records = [
+      {
+        id: 'group-one',
+        createdAt: '2026-01-01T10:00:00Z',
+        projectId: 'group-one',
+        accountingPeriod: '2026-01',
+        fileName: 'invoice-a.pdf',
+        fileHash: 'same-content',
+      },
+      {
+        id: 'other-period',
+        createdAt: '2026-01-01T10:01:00Z',
+        projectId: 'group-one',
+        accountingPeriod: '2026-02',
+        fileName: 'invoice-b.pdf',
+        fileHash: 'same-content',
+      },
+      {
+        id: 'other-group',
+        createdAt: '2026-01-01T10:02:00Z',
+        projectId: 'group-two',
+        accountingPeriod: '2026-01',
+        fileName: 'invoice-c.pdf',
+        fileHash: 'same-content',
+      },
+      {
+        id: 'same-scope',
+        createdAt: '2026-01-01T10:03:00Z',
+        projectId: 'group-one',
+        accountingPeriod: '2026-01',
+        fileName: 'invoice-d.pdf',
+        fileHash: 'same-content',
+      },
+    ];
+
+    const audited = auditAllDocuments(records, DEFAULT_SETTINGS);
+
+    expect(audited.find((doc) => doc.id === 'other-period')?.auditStatus)
+      .not.toBe(AUDIT_STATUSES.DUPLICATE);
+    expect(audited.find((doc) => doc.id === 'other-group')?.auditStatus)
+      .not.toBe(AUDIT_STATUSES.DUPLICATE);
+    expect(audited.find((doc) => doc.id === 'same-scope')?.auditStatus)
+      .toBe(AUDIT_STATUSES.DUPLICATE);
+  });
+});
+
+describe('Gemini Record Normalization & Deterministic VAT Rules', () => {
+  it('computes HT and VAT deterministically on Tax Invoice with TTC only and normalizes placeholders', () => {
+    const rec = normalizeGeminiRecord(
+      {
+        documentType: 'Simplified Tax Invoice',
+        invoiceNumber: '226281',
+        date: '29/11/2026',
+        time: '09:52',
+        supplierName: 'yeast morning Branch 1',
+        supplierVat: '311167839600003',
+        customerName: 'Not Specified',
+        customerVat: 'غير مذكور',
+        amountHT: null,
+        vatAmount: null,
+        totalTTC: 43,
+        paymentMethod: 'مدى يدوي',
+        paymentStatus: 'مدفوعة',
+      },
+      { fileName: 'yeast.pdf', fileType: 'application/pdf', fileSize: 1200, fileHash: 'abc' },
+      0.15
+    );
+    expect(rec.date).toBe('2026-11-29');
+    expect(rec.customerName).toBe('');
+    expect(rec.customerVat).toBe('');
+    expect(rec.amountHT).toBe(37.39);
+    expect(rec.vatAmount).toBe(5.61);
+    expect(rec.totalTTC).toBe(43);
+    expect(rec.extractionMethod).toContain('Gemini');
+  });
+
+  it('keeps HT and VAT null on Mada/POS receipts without VAT breakdown and suffixes multi-page docs', () => {
+    const rec = normalizeGeminiRecord(
+      {
+        documentType: 'Mada Receipt',
+        invoiceNumber: '062499',
+        date: '2026-11-28',
+        supplierName: 'شركة جودة طيبات سلتي',
+        supplierVat: '',
+        amountHT: null,
+        vatAmount: 0,
+        totalTTC: 56,
+        paymentMethod: 'مدى (****1025)',
+        paymentStatus: 'مدفوعة',
+      },
+      { fileName: 'bundle.pdf', fileType: 'application/pdf', fileSize: 5000, fileHash: 'hash99' },
+      0.15,
+      1
+    );
+    expect(rec.fileName).toBe('bundle.pdf (ص2)');
+    expect(rec.fileHash).toBe('hash99_p2');
+    expect(rec.amountHT).toBeNull();
+    expect(rec.vatAmount).toBeNull();
+    expect(rec.totalTTC).toBe(56);
   });
 });

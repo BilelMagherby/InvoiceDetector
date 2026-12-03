@@ -4,6 +4,7 @@ import {
   DUPLICATE_FLAGS,
 } from '../constants/auditConstants';
 import { formatDateDdMmYyyy, round2, toNumericOrNull } from '../utils/formatters';
+import { getAccountingPeriod } from './workspaceData';
 
 function normalizeStr(v = '') {
   return String(v || '')
@@ -343,15 +344,20 @@ export function auditSingleDocument(doc, earlierDocs = [], settings = DEFAULT_SE
 export function auditAllDocuments(docs = [], settings = DEFAULT_SETTINGS) {
   const ordered = docs.slice().sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
   const auditedAscending = [];
+  const earlierDocsByScope = new Map();
 
   for (let i = 0; i < ordered.length; i += 1) {
     const doc = ordered[i];
-    const result = auditSingleDocument(doc, auditedAscending, settings, i);
-    auditedAscending.push({
+    const period = getAccountingPeriod(doc) || 'unassigned';
+    const scopeKey = `${doc.projectId || 'default'}|${period}`;
+    const earlierDocs = earlierDocsByScope.get(scopeKey) || [];
+    const auditedDoc = {
       ...doc,
-      ...result,
+      ...auditSingleDocument(doc, earlierDocs, settings, i),
       duplicateOccurrences: 1,
-    });
+    };
+    auditedAscending.push(auditedDoc);
+    earlierDocsByScope.set(scopeKey, [...earlierDocs, auditedDoc]);
   }
 
   // Count how many times each unique document was duplicated
@@ -363,31 +369,35 @@ export function auditAllDocuments(docs = [], settings = DEFAULT_SETTINGS) {
   }
 
   // Also detect cross-invoice customer divergence across unique Tax Invoices
-  const uniqueTaxCustomers = new Map();
+  const uniqueTaxCustomersByScope = new Map();
   for (const d of auditedAscending) {
     if (d.auditStatus === AUDIT_STATUSES.DUPLICATE) continue;
     const isTaxDoc =
       d.documentType === 'Tax Invoice' || d.documentType === 'Simplified Tax Invoice';
     if (isTaxDoc && (d.customerName || d.customerVat)) {
+      const period = getAccountingPeriod(d) || 'unassigned';
+      const scopeKey = `${d.projectId || 'default'}|${period}`;
+      const customers = uniqueTaxCustomersByScope.get(scopeKey) || new Map();
       const key = `${normalizeStr(d.customerName)}|${normalizeStr(d.customerVat)}`;
-      if (!uniqueTaxCustomers.has(key)) {
-        uniqueTaxCustomers.set(key, {
+      if (!customers.has(key)) {
+        customers.set(key, {
           customerName: d.customerName || 'غير محدد',
           customerVat: d.customerVat || 'غير مذكور',
           docIds: [],
         });
       }
-      uniqueTaxCustomers.get(key).docIds.push(d.id);
+      customers.get(key).docIds.push(d.id);
+      uniqueTaxCustomersByScope.set(scopeKey, customers);
     }
   }
 
-  const hasMultipleCustomers = uniqueTaxCustomers.size > 1;
-  // Mark minority/secondary customer docs so table status shows (عميل مختلف)
-  const customerGroups = Array.from(uniqueTaxCustomers.values());
   const secondaryCustomerDocIds = new Set();
-  if (hasMultipleCustomers && customerGroups.length > 1) {
-    for (let g = 1; g < customerGroups.length; g += 1) {
-      customerGroups[g].docIds.forEach((id) => secondaryCustomerDocIds.add(id));
+  for (const customers of uniqueTaxCustomersByScope.values()) {
+    const customerGroups = Array.from(customers.values());
+    if (customerGroups.length > 1) {
+      for (let g = 1; g < customerGroups.length; g += 1) {
+        customerGroups[g].docIds.forEach((id) => secondaryCustomerDocIds.add(id));
+      }
     }
   }
 

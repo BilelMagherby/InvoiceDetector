@@ -1,6 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { createWorker } from 'tesseract.js';
+import { extractWithGemini, resolveGeminiApiKey } from './geminiExtractor';
 import { computeFileSha256 } from './hash';
 import { parseInvoiceText } from './invoiceParser';
 
@@ -112,6 +113,26 @@ export async function processDocumentFile(file, settings, onProgress, splitPdfPa
   if (typeof onProgress === 'function') onProgress('حساب البصمة الرقمية SHA-256', 5);
   const fileHash = await computeFileSha256(file);
   const vatRate = Number(settings.vatRate ?? 0.15);
+
+  const mode = settings.extractionMode || 'auto';
+  const apiKey = resolveGeminiApiKey(settings);
+
+  if (mode === 'gemini' && !apiKey) {
+    throw new Error('وضع Gemini مفعّل، يرجى إدخال مفتاح Gemini API من الإعدادات.');
+  }
+
+  if (mode === 'gemini' || (mode === 'auto' && apiKey)) {
+    try {
+      return await extractWithGemini(file, fileHash, settings, onProgress, splitPdfPages);
+    } catch (err) {
+      if (mode === 'gemini') {
+        throw err;
+      }
+      if (typeof onProgress === 'function') {
+        onProgress('تعذر Gemini — جاري التحويل للمعالج المحلي', 12);
+      }
+    }
+  }
 
   const isPdf =
     file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');

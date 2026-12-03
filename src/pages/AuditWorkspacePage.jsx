@@ -6,13 +6,16 @@ import {
   CheckCircle2,
   Eye,
   FileDown,
+  FolderPlus,
   Loader2,
   Pencil,
   RotateCcw,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   UploadCloud,
+  Users,
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
@@ -20,11 +23,18 @@ import { InvoiceEditModal } from '../components/InvoiceEditModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { AuditStatusText } from '../components/StatusBadge';
 import { AUDIT_STATUSES } from '../constants/auditConstants';
+import { getTeamMemberName, TEAM_MEMBERS } from '../constants/teamConstants';
 import {
   computeFinancialAuditOverview,
   translateDocTypeAr,
 } from '../engine/auditEngine';
+import { resolveGeminiApiKey } from '../engine/geminiExtractor';
 import { processDocumentFile } from '../engine/ocrProcessor';
+import {
+  filterWorkspaceDocuments,
+  getAccountingPeriod,
+  getWorkspaceQualitySummary,
+} from '../engine/workspaceData';
 import { exportFinancialAuditPdf } from '../exports/pdfReport';
 import { useAppStore } from '../store/useAppStore';
 import {
@@ -67,13 +77,18 @@ function SortIcon({ field, sortField, sortDir }) {
 
 export function AuditWorkspacePage() {
   const documents = useAppStore((s) => s.documents);
+  const projects = useAppStore((s) => s.projects);
+  const activeMemberId = useAppStore((s) => s.activeMemberId);
   const settings = useAppStore((s) => s.settings);
   const addDocumentWithBlob = useAppStore((s) => s.addDocumentWithBlob);
+  const setActiveMember = useAppStore((s) => s.setActiveMember);
+  const addProject = useAppStore((s) => s.addProject);
+  const claimDocument = useAppStore((s) => s.claimDocument);
   const updateDocument = useAppStore((s) => s.updateDocument);
   const markDocumentVerified = useAppStore((s) => s.markDocumentVerified);
   const clearDuplicateFlag = useAppStore((s) => s.clearDuplicateFlag);
   const deleteDocument = useAppStore((s) => s.deleteDocument);
-  const clearAllLocalData = useAppStore((s) => s.clearAllLocalData);
+  const clearCurrentMemberDocuments = useAppStore((s) => s.clearCurrentMemberDocuments);
   const addToast = useAppStore((s) => s.addToast);
 
   const [dragActive, setDragActive] = useState(false);
@@ -85,6 +100,11 @@ export function AuditWorkspacePage() {
   const [sortDir, setSortDir] = useState('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [memberFilter, setMemberFilter] = useState('all');
+  const [projectFilter, setProjectFilter] = useState('all');
+  const [uploadProjectId, setUploadProjectId] = useState('default');
+  const [periodFilter, setPeriodFilter] = useState('all');
+  const [newProjectName, setNewProjectName] = useState('');
 
   const [previewDoc, setPreviewDoc] = useState(null);
   const [editDoc, setEditDoc] = useState(null);
@@ -96,13 +116,34 @@ export function AuditWorkspacePage() {
 
   const currency = settings.currency || 'ر.س';
   const vatRatePct = ((settings.vatRate ?? 0.15) * 100).toFixed(0);
+  const geminiActive =
+    (settings.extractionMode || 'auto') !== 'local' && Boolean(resolveGeminiApiKey(settings));
 
+  const periods = useMemo(
+    () => [...new Set(documents.map(getAccountingPeriod).filter(Boolean))].sort().reverse(),
+    [documents]
+  );
+  const scopedDocs = useMemo(
+    () => filterWorkspaceDocuments(documents, {
+      memberId: memberFilter,
+      projectId: projectFilter,
+      period: periodFilter,
+    }),
+    [documents, memberFilter, projectFilter, periodFilter]
+  );
   const overview = useMemo(
-    () => computeFinancialAuditOverview(documents, settings),
-    [documents, settings]
+    () => computeFinancialAuditOverview(scopedDocs, settings),
+    [scopedDocs, settings]
   );
 
   const { uniqueDocs, duplicateDocs, diagnosticBullets, summaryCards, finalSummary } = overview;
+  const qualitySummary = useMemo(
+    () => getWorkspaceQualitySummary(documents, projects),
+    [documents, projects]
+  );
+  const currentMemberDocCount = documents.filter(
+    (doc) => activeMemberId && doc.uploadedBy === activeMemberId
+  ).length;
 
   const displayedDocs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -112,13 +153,20 @@ export function AuditWorkspacePage() {
         : viewMode === 'DUPLICATE'
         ? duplicateDocs
         : viewMode === 'ALL'
-        ? documents
+        ? scopedDocs
         : uniqueDocs.filter((d) => d.auditStatus === viewMode);
 
     return baseList
       .filter((d) => {
         if (!q) return true;
-        const hay = [d.fileName, d.invoiceNumber, d.supplierName, d.supplierVat]
+        const hay = [
+          d.fileName,
+          d.invoiceNumber,
+          d.supplierName,
+          d.supplierVat,
+          getTeamMemberName(d.uploadedBy),
+          projects.find((project) => project.id === d.projectId)?.name,
+        ]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -134,7 +182,7 @@ export function AuditWorkspacePage() {
         const bs = String(b[sortField] || '');
         return as.localeCompare(bs) * dir;
       });
-  }, [documents, uniqueDocs, duplicateDocs, viewMode, search, sortField, sortDir]);
+  }, [scopedDocs, projects, uniqueDocs, duplicateDocs, viewMode, search, sortField, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(displayedDocs.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -150,6 +198,10 @@ export function AuditWorkspacePage() {
   };
 
   const handleImportFiles = async (fileList) => {
+    if (!activeMemberId) {
+      addToast('اختر العضو الذي يرفع هذه الملفات أولاً.', 'warning');
+      return;
+    }
     const files = Array.from(fileList || []);
     if (files.length === 0) return;
 
@@ -184,7 +236,15 @@ export function AuditWorkspacePage() {
           splitPdfPages
         );
         for (const item of extractedItems) {
-          await addDocumentWithBlob(item, file);
+          await addDocumentWithBlob(
+            {
+              ...item,
+              uploadedBy: activeMemberId,
+              projectId: uploadProjectId,
+              accountingPeriod: item.accountingPeriod || getAccountingPeriod(item),
+            },
+            file
+          );
           addedCount += 1;
         }
       } catch (err) {
@@ -200,19 +260,46 @@ export function AuditWorkspacePage() {
   };
 
   const handleExportPdf = async () => {
-    if (documents.length === 0) {
+    if (scopedDocs.length === 0) {
       addToast('يرجى استيراد فاتورة أو إيصال واحد على الأقل قبل التصدير.', 'warning');
       return;
     }
     await exportFinancialAuditPdf({
-      documents,
+      documents: scopedDocs,
       overview,
       settings,
     });
     addToast('تم إنشاء وتنزيل تقرير PDF باللغة العربية.', 'success');
   };
 
-  const periodText = computeArabicPeriod(uniqueDocs);
+  const periodText =
+    periodFilter === 'unassigned'
+      ? 'بدون فترة محددة'
+      : periodFilter !== 'all'
+        ? periodFilter
+        : computeArabicPeriod(uniqueDocs);
+  const projectText =
+    projectFilter === 'all'
+      ? 'جميع المجموعات'
+      : projectFilter === 'unassigned'
+        ? 'بلا مجموعة'
+        : projects.find((project) => project.id === projectFilter)?.name || 'مجموعة غير معروفة';
+  const memberText =
+    memberFilter === 'all'
+      ? 'جميع الأعضاء'
+      : memberFilter === 'unassigned'
+        ? 'غير منسوب'
+        : getTeamMemberName(memberFilter);
+
+  const handleAddProject = async (event) => {
+    event.preventDefault();
+    const project = await addProject(newProjectName);
+    if (project) {
+      setProjectFilter(project.id);
+      setUploadProjectId(project.id);
+      setNewProjectName('');
+    }
+  };
 
   return (
     <div dir="rtl" className="min-h-screen bg-slate-100 text-slate-900 pb-12">
@@ -226,12 +313,27 @@ export function AuditWorkspacePage() {
             <div>
               <div className="text-sm font-bold text-slate-900">المدقق الذكي للفواتير</div>
               <div className="text-[11px] text-slate-500">
-                معالجة محلية 100% (PDF.js + Tesseract OCR) • بدون ذكاء اصطناعي أو خوادم خارجية
+                {geminiActive
+                  ? `استخراج ذكي عبر ${settings.geminiModel || 'gemini-2.5-flash'} + تدقيق حسابي آلي`
+                  : 'المعالج المحلي (PDF.js + Tesseract OCR) • أضف مفتاح Gemini من الإعدادات'}
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                geminiActive
+                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                  : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {geminiActive ? 'Gemini AI مفعّل' : 'تفعيل Gemini AI'}
+            </button>
+
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -253,8 +355,12 @@ export function AuditWorkspacePage() {
             <button
               type="button"
               onClick={() => {
-                if (documents.length === 0) {
-                  addToast('لا توجد ملفات مرفوعة حالياً.', 'info');
+                if (!activeMemberId) {
+                  addToast('اختر عضواً من الفريق أولاً.', 'warning');
+                  return;
+                }
+                if (currentMemberDocCount === 0) {
+                  addToast('لا توجد ملفات مرفوعة للعضو الحالي.', 'info');
                   return;
                 }
                 setResetConfirmOpen(true);
@@ -262,7 +368,7 @@ export function AuditWorkspacePage() {
               className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 shadow-xs"
             >
               <RotateCcw className="h-4 w-4" />
-              Reset / حذف الكل
+              حذف ملفاتي
             </button>
 
             <button
@@ -278,6 +384,129 @@ export function AuditWorkspacePage() {
       </div>
 
       <div className="mx-auto max-w-[1440px] px-4 sm:px-6 pt-5 space-y-5">
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <label className="text-xs font-semibold text-slate-700">
+              العضو الحالي (لإسناد الملفات)
+              <select
+                value={activeMemberId}
+                onChange={(event) => setActiveMember(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">اختر العضو</option>
+                {TEAM_MEMBERS.map((member) => (
+                  <option key={member.id} value={member.id}>{member.name}</option>
+                ))}
+              </select>
+            </label>
+
+            <label className="text-xs font-semibold text-slate-700">
+              تصفية حسب العضو
+              <select
+                value={memberFilter}
+                onChange={(event) => { setMemberFilter(event.target.value); setPage(1); }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="all">جميع الأعضاء</option>
+                <option value="unassigned">غير منسوبة</option>
+                {TEAM_MEMBERS.map((member) => (
+                  <option key={member.id} value={member.id}>{member.name}</option>
+                ))}
+              </select>
+            </label>
+
+            <label className="text-xs font-semibold text-slate-700">
+              مساحة المجموعة
+              <select
+                value={projectFilter}
+                onChange={(event) => { setProjectFilter(event.target.value); setPage(1); }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="all">جميع المجموعات</option>
+                <option value="unassigned">بلا مجموعة</option>
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>{project.name}</option>
+                ))}
+              </select>
+            </label>
+
+            <label className="text-xs font-semibold text-slate-700">
+              فترة المحاسبة (شهر)
+              <select
+                value={periodFilter}
+                onChange={(event) => { setPeriodFilter(event.target.value); setPage(1); }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="all">جميع الفترات</option>
+                <option value="unassigned">بدون فترة</option>
+                {periods.map((period) => <option key={period} value={period}>{period}</option>)}
+              </select>
+            </label>
+
+            <label className="text-xs font-semibold text-slate-700">
+              مجموعة رفع الملفات
+              <select
+                value={uploadProjectId}
+                onChange={(event) => setUploadProjectId(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>{project.name}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <form onSubmit={handleAddProject} className="flex flex-wrap items-center gap-2">
+            <FolderPlus className="h-4 w-4 text-[#133b6c]" />
+            <input
+              value={newProjectName}
+              onChange={(event) => setNewProjectName(event.target.value)}
+              placeholder="اسم مساحة مجموعة جديدة"
+              className="min-w-56 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              aria-label="اسم المجموعة الجديدة"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-[#133b6c] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0f2f57]"
+            >
+              إنشاء مجموعة
+            </button>
+            <span className="text-[11px] text-slate-500">
+              يتم توزيع الملفات حسب تاريخ الفاتورة، ويمكن تغيير الفترة عند تعديلها.
+            </span>
+          </form>
+
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+            <Users className="ml-1 inline h-3.5 w-3.5 align-text-bottom" />
+            الملفات والعضويات محفوظة محلياً في هذا المتصفح. اختيار العضو ينظم الإسناد ويقيّد أزرار التعديل داخل الواجهة، لكنه ليس تسجيل دخول ولا يوفر حماية أمنية أو مزامنة بين الأجهزة.
+          </p>
+        </section>
+
+        <section className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4">
+          <h2 className="text-sm font-bold text-slate-900">مراجعة جودة البيانات الموجودة</h2>
+          <p className="mt-1 text-[11px] text-slate-600">
+            تُحسب هذه المؤشرات من جميع السجلات المحلية؛ لا تُنسب السجلات القديمة لعضو تلقائياً ولا تُحذف التكرارات.
+          </p>
+          <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4 lg:grid-cols-8">
+            {[
+              ['السجلات', qualitySummary.total],
+              ['تكرارات', qualitySummary.duplicates],
+              ['بلا عضو', qualitySummary.unassignedMember],
+              ['بلا مجموعة', qualitySummary.unassignedGroup],
+              ['بلا فترة', qualitySummary.unassignedPeriod],
+              ['بلا رقم فاتورة', qualitySummary.missingInvoiceNumber],
+              ['بلا تاريخ', qualitySummary.missingDate],
+              ['بلا مزود / إجمالي', qualitySummary.missingSupplier + qualitySummary.missingTotal],
+            ].map(([label, count]) => (
+              <div key={label} className="rounded-lg border border-white bg-white px-3 py-2">
+                <div className="text-slate-500">{label}</div>
+                <div className="mt-0.5 font-bold text-slate-900">{count}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+
         {/* Upload Dropzone Bar */}
         <div
           onDragOver={(e) => {
@@ -401,7 +630,7 @@ export function AuditWorkspacePage() {
                 تقرير التدقيق المالي ومراجعة الفواتير
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                {settings.companyName || 'المشروع العام'} — الفترة: {periodText}
+                {settings.companyName || 'المشروع العام'} — المجموعة: {projectText} — العضو: {memberText} — الفترة: {periodText}
               </p>
             </div>
 
@@ -449,7 +678,7 @@ export function AuditWorkspacePage() {
                   { id: 'INCOMPLETE', label: `الناقصة (${summaryCards.incompleteReceipts})` },
                   { id: 'NEEDS REVIEW', label: `تحتاج مراجعة (${summaryCards.needsReviewCount})` },
                   { id: 'DUPLICATE', label: `المكررة المستبعدة (${duplicateDocs.length})` },
-                  { id: 'ALL', label: `الكل (${documents.length})` },
+                  { id: 'ALL', label: `الكل (${scopedDocs.length})` },
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -468,14 +697,14 @@ export function AuditWorkspacePage() {
                   </button>
                 ))}
 
-                {documents.length > 0 && (
+                {currentMemberDocCount > 0 && (
                   <button
                     type="button"
                     onClick={() => setResetConfirmOpen(true)}
                     className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Reset / حذف الكل
+                    حذف ملفاتي
                   </button>
                 )}
               </div>
@@ -549,7 +778,7 @@ export function AuditWorkspacePage() {
                   {paginatedDocs.length === 0 ? (
                     <tr>
                       <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
-                        {documents.length === 0
+                        {scopedDocs.length === 0
                           ? 'لم يتم رفع أي فواتير بعد. اسحب الفواتير أو الإيصالات أعلاه لبدء التدقيق المالي التلقائي.'
                           : 'لا توجد مستندات مطابقة للبحث أو التصفية.'}
                       </td>
@@ -558,6 +787,7 @@ export function AuditWorkspacePage() {
                     paginatedDocs.map((doc, idx) => {
                       const rowNum = (safePage - 1) * pageSize + idx + 1;
                       const isDup = doc.auditStatus === AUDIT_STATUSES.DUPLICATE;
+                      const canManage = Boolean(activeMemberId && doc.uploadedBy === activeMemberId);
 
                       return (
                         <tr
@@ -581,6 +811,11 @@ export function AuditWorkspacePage() {
                             <div className="text-[11px] text-slate-500 mt-0.5">
                               {translateDocTypeAr(doc.documentType)}{' '}
                               {doc.invoiceNumber ? doc.invoiceNumber : 'بدون رقم'}
+                            </div>
+                            <div className="mt-1 text-[10px] text-slate-500">
+                              {getTeamMemberName(doc.uploadedBy)} ·{' '}
+                              {projects.find((project) => project.id === doc.projectId)?.name || 'بلا مجموعة'} ·{' '}
+                              {getAccountingPeriod(doc) || 'بلا فترة'}
                             </div>
                             {isDup && doc.duplicateOfRef && (
                               <div className="text-[10px] font-semibold text-purple-700 mt-0.5">
@@ -665,15 +900,27 @@ export function AuditWorkspacePage() {
                               >
                                 <Eye className="h-3.5 w-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditDoc(doc)}
-                                className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                                title="تعديل"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              {doc.auditStatus !== AUDIT_STATUSES.COMPLETE && !isDup && (
+                              {!doc.uploadedBy && activeMemberId && (
+                                <button
+                                  type="button"
+                                  onClick={() => claimDocument(doc.id)}
+                                  className="rounded px-1.5 py-1 text-[10px] font-semibold text-sky-700 hover:bg-sky-50"
+                                  title="إسناد المستند القديم إلى العضو الحالي"
+                                >
+                                  إسناد لي
+                                </button>
+                              )}
+                              {canManage && (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditDoc(doc)}
+                                  className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                                  title="تعديل"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {canManage && doc.auditStatus !== AUDIT_STATUSES.COMPLETE && !isDup && (
                                 <button
                                   type="button"
                                   onClick={() => markDocumentVerified(doc.id)}
@@ -683,14 +930,16 @@ export function AuditWorkspacePage() {
                                   <CheckCircle2 className="h-3.5 w-3.5" />
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => setDeleteTarget(doc)}
-                                className="rounded p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                                title="حذف"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              {canManage && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTarget(doc)}
+                                  className="rounded p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                                  title="حذف"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -700,7 +949,7 @@ export function AuditWorkspacePage() {
                 </tbody>
 
                 {/* Table Footer Totals Row (exact match to reference PDF) */}
-                {documents.length > 0 && (
+                {scopedDocs.length > 0 && (
                   <tfoot>
                     <tr className="bg-[#e8edf5] font-bold text-slate-900 border-t-2 border-slate-300 text-xs">
                       <td colSpan={5} className="px-3 py-3 border-l border-slate-300">
@@ -727,7 +976,7 @@ export function AuditWorkspacePage() {
             </div>
 
             {/* Footnote matching PDF */}
-            {documents.length > 0 && (
+            {scopedDocs.length > 0 && (
               <p className="text-[11px] text-slate-500 leading-relaxed">
                 * ملاحظة: مبالغ (HT) والضريبة (VAT) في الإجمالي تمثل الفواتير التي تتضمن تفصيل
                 الضريبة فقط ({formatCurrency(finalSummary.taxInvoicesWithVatTTC, currency)})
@@ -794,7 +1043,7 @@ export function AuditWorkspacePage() {
 
             {diagnosticBullets.length === 0 ? (
               <p className="text-xs text-slate-500">
-                {documents.length === 0
+                {scopedDocs.length === 0
                   ? 'ستظهر هنا قائمة التناقضات والفواتير المكررة والنواقص فور استيراد المستندات.'
                   : 'لا توجد تناقضات أو ملفات مكررة أو نواقص في المستندات المرفوعة.'}
               </p>
@@ -858,11 +1107,16 @@ export function AuditWorkspacePage() {
         doc={previewDoc}
         currency={currency}
         onClose={() => setPreviewDoc(null)}
-        onEdit={(doc) => setEditDoc(doc)}
+        onEdit={
+          activeMemberId && previewDoc?.uploadedBy === activeMemberId
+            ? (doc) => setEditDoc(doc)
+            : undefined
+        }
       />
 
       <InvoiceEditModal
         doc={editDoc}
+        projects={projects}
         vatRate={settings.vatRate ?? 0.15}
         onClose={() => setEditDoc(null)}
         onSave={updateDocument}
@@ -886,12 +1140,12 @@ export function AuditWorkspacePage() {
 
       <ConfirmModal
         open={resetConfirmOpen}
-        title="إعادة تعيين وحذف جميع الملفات"
-        message={`هل أنت متأكد من حذف جميع الملفات المرفوعة (${documents.length} ملف) وتصفير التقرير بالكامل؟`}
-        confirmLabel="نعم، حذف الكل"
+        title="حذف ملفات العضو الحالي"
+        message={`هل تريد حذف جميع الملفات المرفوعة بواسطة ${getTeamMemberName(activeMemberId)} (${currentMemberDocCount} ملف)؟ تبقى ملفات بقية الأعضاء محفوظة.`}
+        confirmLabel="نعم، حذف ملفاتي"
         onCancel={() => setResetConfirmOpen(false)}
         onConfirm={async () => {
-          await clearAllLocalData();
+          await clearCurrentMemberDocuments();
           setSearch('');
           setViewMode('UNIQUE');
           setPage(1);

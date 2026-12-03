@@ -42,7 +42,7 @@ export async function exportFullBackup(settings) {
   );
 
   const payload = {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     settings,
     projects,

@@ -1,6 +1,21 @@
 import { useRef, useState } from 'react';
-import { Download, RotateCcw, Save, Trash2, Upload, X } from 'lucide-react';
-import { DEFAULT_SETTINGS } from '../constants/auditConstants';
+import {
+  Download,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  DEFAULT_SETTINGS,
+  EXTRACTION_MODES,
+  GEMINI_MODELS,
+} from '../constants/auditConstants';
+import { resolveGeminiApiKey } from '../engine/geminiExtractor';
 import { exportFullBackup, parseBackupFile } from '../exports/backupExport';
 import { useAppStore } from '../store/useAppStore';
 import { ConfirmModal } from './ConfirmModal';
@@ -10,15 +25,19 @@ function SettingsModalForm({
   onClose,
   updateSettings,
   restoreFromBackup,
-  clearAllLocalData,
+  clearCurrentMemberDocuments,
   addToast,
 }) {
   const [form, setForm] = useState(() => ({
     ...settings,
     vatRatePct: Math.round(Number(settings.vatRate ?? 0.15) * 100 * 100) / 100,
   }));
+  const [showKey, setShowKey] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const backupInputRef = useRef(null);
+
+  const hasEnvKey = Boolean(import.meta.env?.VITE_GEMINI_API_KEY?.trim());
+  const effectiveKeyActive = Boolean(resolveGeminiApiKey(form));
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -32,6 +51,9 @@ function SettingsModalForm({
       vatNumberLength: Number(form.vatNumberLength ?? 15),
       vatNumberRegex: form.vatNumberRegex || '^3\\d{13}3$',
       ocrLanguage: form.ocrLanguage || 'eng+ara',
+      extractionMode: form.extractionMode || 'auto',
+      geminiApiKey: (form.geminiApiKey || '').trim(),
+      geminiModel: form.geminiModel || 'gemini-2.5-flash',
       language: 'ar',
     });
     onClose();
@@ -63,14 +85,14 @@ function SettingsModalForm({
 
   return (
     <div dir="rtl" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 bg-slate-50">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              إعدادات التدقيق وبيانات المشروع
+              إعدادات التدقيق وربط Gemini AI
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              تُستخدم لحساب الضريبة ومطابقة بيانات العميل وترويسة تقرير PDF.
+              إعدادات الضريبة، بيانات المشروع، ومفتاح Gemini API لاستخراج الفواتير بدقة عالية.
             </p>
           </div>
           <button
@@ -83,6 +105,89 @@ function SettingsModalForm({
         </div>
 
         <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-6 space-y-5">
+          {/* Gemini AI Extraction Config */}
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+                <Sparkles className="h-4 w-4 text-indigo-600" />
+                إعدادات استخراج الفواتير عبر Gemini AI
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  effectiveKeyActive
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {effectiveKeyActive ? 'المفتاح مفعّل' : 'بدون مفتاح (وضع محلي)'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  وضع الاستخراج
+                </label>
+                <select
+                  value={form.extractionMode || 'auto'}
+                  onChange={(e) => setForm({ ...form, extractionMode: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[#133b6c] focus:outline-none"
+                >
+                  {EXTRACTION_MODES.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  نموذج Gemini
+                </label>
+                <select
+                  value={form.geminiModel || 'gemini-2.5-flash'}
+                  onChange={(e) => setForm({ ...form, geminiModel: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[#133b6c] focus:outline-none"
+                >
+                  {GEMINI_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                مفتاح Gemini API Key {hasEnvKey && '(أو يقرأ تلقائياً من .env)'}
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  type={showKey ? 'text' : 'password'}
+                  dir="ltr"
+                  value={form.geminiApiKey || ''}
+                  onChange={(e) => setForm({ ...form, geminiApiKey: e.target.value })}
+                  placeholder={hasEnvKey ? 'تم ضبط مفتاح في VITE_GEMINI_API_KEY' : 'AIzaSy...'}
+                  className="w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 py-2 text-xs font-mono focus:border-[#133b6c] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((s) => !s)}
+                  className="absolute left-2.5 text-slate-400 hover:text-slate-700 p-1"
+                  title={showKey ? 'إخفاء المفتاح' : 'إظهار المفتاح'}
+                >
+                  {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                يُحفظ المفتاح محلياً في متصفحك فقط. يقوم Gemini بقراءة البيانات، بينما يتولى محرك
+                JavaScript التحقق الرياضي الصارم من HT وVAT وTTC وكشف التكرار.
+              </p>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -151,7 +256,7 @@ function SettingsModalForm({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                لغة التعرف الضوئي (OCR)
+                لغة التعرف المحلي الاحتياطي (OCR)
               </label>
               <select
                 value={form.ocrLanguage}
@@ -199,7 +304,7 @@ function SettingsModalForm({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 mr-auto"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                مسح جميع البيانات
+                مسح مستنداتي فقط
               </button>
             </div>
           </div>
@@ -235,12 +340,12 @@ function SettingsModalForm({
 
       <ConfirmModal
         open={clearConfirmOpen}
-        title="مسح جميع الفواتير المستوردة"
-        message="سيؤدي هذا إلى حذف جميع الفواتير والإيصالات والملفات المخزنة محلياً في المتصفح نهائياً."
-        confirmLabel="مسح الكل"
+        title="مسح مستندات العضو الحالي"
+        message="سيؤدي هذا إلى حذف مستندات العضو المحدد وملفاتها فقط. تبقى مستندات بقية الأعضاء ومجموعاتهم محفوظة."
+        confirmLabel="مسح مستنداتي"
         onCancel={() => setClearConfirmOpen(false)}
         onConfirm={async () => {
-          await clearAllLocalData();
+          await clearCurrentMemberDocuments();
           setClearConfirmOpen(false);
           onClose();
         }}
@@ -253,7 +358,7 @@ export function SettingsModal({ open, onClose }) {
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const restoreFromBackup = useAppStore((s) => s.restoreFromBackup);
-  const clearAllLocalData = useAppStore((s) => s.clearAllLocalData);
+  const clearCurrentMemberDocuments = useAppStore((s) => s.clearCurrentMemberDocuments);
   const addToast = useAppStore((s) => s.addToast);
 
   if (!open) return null;
@@ -264,7 +369,7 @@ export function SettingsModal({ open, onClose }) {
       onClose={onClose}
       updateSettings={updateSettings}
       restoreFromBackup={restoreFromBackup}
-      clearAllLocalData={clearAllLocalData}
+      clearCurrentMemberDocuments={clearCurrentMemberDocuments}
       addToast={addToast}
     />
   );

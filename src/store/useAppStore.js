@@ -6,15 +6,26 @@ import {
   SETTINGS_STORAGE_KEY,
 } from '../constants/auditConstants';
 import {
-  dbClearAll,
+  ACTIVE_MEMBER_STORAGE_KEY,
+  DEFAULT_PROJECT_ID,
+  TEAM_MEMBERS,
+} from '../constants/teamConstants';
+import {
   dbDeleteDocument,
   dbGetAllDocuments,
+  dbGetAllFileBlobs,
   dbGetAllProjects,
   dbPutFileBlob,
   dbPutManyDocuments,
+  dbPutProject,
   dbRestoreBackup,
 } from '../db/indexedDb';
 import { auditAllDocuments } from '../engine/auditEngine';
+import {
+  ensureWorkspaceProjects,
+  getAccountingPeriod,
+  normalizeWorkspaceDocument,
+} from '../engine/workspaceData';
 import { generateId } from '../utils/formatters';
 
 function loadSettings() {
@@ -35,11 +46,21 @@ function saveSettings(settings) {
   }
 }
 
+function loadActiveMember() {
+  try {
+    const savedId = localStorage.getItem(ACTIVE_MEMBER_STORAGE_KEY);
+    return TEAM_MEMBERS.some((member) => member.id === savedId) ? savedId : '';
+  } catch {
+    return '';
+  }
+}
+
 export const useAppStore = create((set, get) => ({
   initialized: false,
   loading: false,
   projects: [],
   documents: [],
+  activeMemberId: loadActiveMember(),
   settings: loadSettings(),
   toasts: [],
 
@@ -64,12 +85,20 @@ export const useAppStore = create((set, get) => ({
     if (get().initialized) return;
     set({ loading: true });
     try {
-      const [projects, rawDocs] = await Promise.all([
+      const [storedProjects, rawDocs] = await Promise.all([
         dbGetAllProjects(),
         dbGetAllDocuments(),
       ]);
       const settings = get().settings;
-      const auditedDocs = auditAllDocuments(rawDocs, settings);
+      const workspaceDocs = rawDocs.map(normalizeWorkspaceDocument);
+      const projects = ensureWorkspaceProjects(
+        storedProjects,
+        workspaceDocs,
+        settings.companyName || 'المشروع العام'
+      );
+      await Promise.all(projects.map((project) => dbPutProject(project)));
+      const auditedDocs = auditAllDocuments(workspaceDocs, settings);
+      await dbPutManyDocuments(auditedDocs);
       set({
         projects,
         documents: auditedDocs.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '')),
@@ -91,16 +120,61 @@ export const useAppStore = create((set, get) => ({
     get().addToast('Settings saved and financial totals recalculated.', 'success');
   },
 
+  setActiveMember: (memberId) => {
+    if (memberId && !TEAM_MEMBERS.some((member) => member.id === memberId)) {
+      get().addToast('العضو المحدد غير موجود في قائمة الفريق.', 'error');
+      return false;
+    }
+    try {
+      if (memberId) localStorage.setItem(ACTIVE_MEMBER_STORAGE_KEY, memberId);
+      else localStorage.removeItem(ACTIVE_MEMBER_STORAGE_KEY);
+    } catch (err) {
+      get().addToast(`تعذر حفظ العضو الحالي محلياً: ${err.message}`, 'error');
+      return false;
+    }
+    set({ activeMemberId: memberId });
+    return true;
+  },
+
+  addProject: async (name) => {
+    const cleanedName = String(name || '').trim();
+    if (!cleanedName) {
+      get().addToast('أدخل اسم المجموعة أولاً.', 'warning');
+      return false;
+    }
+    if (get().projects.some(
+      (project) => String(project.name || '').toLocaleLowerCase() === cleanedName.toLocaleLowerCase()
+    )) {
+      get().addToast('توجد مجموعة بهذا الاسم بالفعل.', 'warning');
+      return false;
+    }
+    const project = {
+      id: generateId('group'),
+      name: cleanedName,
+      createdAt: new Date().toISOString(),
+    };
+    await dbPutProject(project);
+    set((state) => ({ projects: [...state.projects, project] }));
+    get().addToast(`تم إنشاء مساحة المجموعة "${cleanedName}".`, 'success');
+    return project;
+  },
+
   /**
    * Automatically inserts a processed document directly into the audit table
    * and recalculates duplicates & totals immediately.
    */
   addDocumentWithBlob: async (docInput, fileBlob) => {
+    const uploadedBy = docInput.uploadedBy || get().activeMemberId;
+    if (!TEAM_MEMBERS.some((member) => member.id === uploadedBy)) {
+      throw new Error('اختر عضواً من الفريق قبل رفع المستندات.');
+    }
     const id = docInput.id || generateId('doc');
     const now = new Date().toISOString();
     const newDoc = {
       id,
-      projectId: docInput.projectId || 'default',
+      projectId: docInput.projectId || DEFAULT_PROJECT_ID,
+      uploadedBy,
+      accountingPeriod: docInput.accountingPeriod || getAccountingPeriod(docInput),
       fileName: docInput.fileName,
       fileType: docInput.fileType,
       fileSize: docInput.fileSize,
@@ -155,11 +229,16 @@ export const useAppStore = create((set, get) => ({
   updateDocument: async (docId, updates) => {
     const existing = get().documents.find((d) => d.id === docId);
     if (!existing) return null;
+    if (!get().activeMemberId || existing.uploadedBy !== get().activeMemberId) {
+      get().addToast('يمكن للعضو تعديل مستنداته المنسوبة إليه فقط.', 'warning');
+      return null;
+    }
     const now = new Date().toISOString();
 
     const updated = {
       ...existing,
       ...updates,
+      uploadedBy: existing.uploadedBy,
       updatedAt: now,
     };
 
@@ -174,6 +253,10 @@ export const useAppStore = create((set, get) => ({
   markDocumentVerified: async (docId) => {
     const existing = get().documents.find((d) => d.id === docId);
     if (!existing) return;
+    if (!get().activeMemberId || existing.uploadedBy !== get().activeMemberId) {
+      get().addToast('يمكن للعضو اعتماد مستنداته المنسوبة إليه فقط.', 'warning');
+      return;
+    }
     const now = new Date().toISOString();
     const updated = {
       ...existing,
@@ -193,6 +276,10 @@ export const useAppStore = create((set, get) => ({
   clearDuplicateFlag: async (docId) => {
     const existing = get().documents.find((d) => d.id === docId);
     if (!existing) return;
+    if (!get().activeMemberId || existing.uploadedBy !== get().activeMemberId) {
+      get().addToast('يمكن للعضو تعديل حالة التكرار لمستنداته فقط.', 'warning');
+      return;
+    }
     const now = new Date().toISOString();
     const updated = {
       ...existing,
@@ -210,6 +297,11 @@ export const useAppStore = create((set, get) => ({
 
   deleteDocument: async (docId) => {
     const existing = get().documents.find((d) => d.id === docId);
+    if (!existing) return;
+    if (!get().activeMemberId || existing.uploadedBy !== get().activeMemberId) {
+      get().addToast('يمكن للعضو حذف مستنداته المنسوبة إليه فقط.', 'warning');
+      return;
+    }
     await dbDeleteDocument(docId);
     const remaining = get().documents.filter((d) => d.id !== docId);
     const reAudited = auditAllDocuments(remaining, get().settings);
@@ -219,28 +311,108 @@ export const useAppStore = create((set, get) => ({
   },
 
   restoreFromBackup: async (backupData) => {
-    await dbRestoreBackup(backupData);
+    const activeMemberId = get().activeMemberId;
+    if (!activeMemberId) {
+      get().addToast('اختر عضواً من الفريق قبل استعادة نسخة احتياطية.', 'warning');
+      return;
+    }
+    const [currentProjects, currentDocs, currentBlobs] = await Promise.all([
+      dbGetAllProjects(),
+      dbGetAllDocuments(),
+      dbGetAllFileBlobs(),
+    ]);
+    const currentOwnedIds = new Set(
+      currentDocs.filter((doc) => doc.uploadedBy === activeMemberId).map((doc) => doc.id)
+    );
+    const restoredDocs = (backupData.documents || []).filter(
+      (doc) => doc.uploadedBy === activeMemberId
+    );
+    const restoredIds = new Set(restoredDocs.map((doc) => doc.id));
+    const mergedDocs = [
+      ...currentDocs.filter((doc) => doc.uploadedBy !== activeMemberId),
+      ...restoredDocs,
+    ];
+    const mergedBlobs = [
+      ...currentBlobs.filter((blob) => !currentOwnedIds.has(blob.id)),
+      ...(backupData.fileBlobs || []).filter((blob) => restoredIds.has(blob.id)),
+    ];
+    const mergedProjects = Array.from(
+      new Map(
+        [...currentProjects, ...(backupData.projects || [])].map((project) => [project.id, project])
+      ).values()
+    );
+    await dbRestoreBackup({
+      projects: mergedProjects,
+      documents: mergedDocs,
+      fileBlobs: mergedBlobs,
+    });
     if (backupData.settings) {
       const nextSettings = { ...DEFAULT_SETTINGS, ...backupData.settings };
       saveSettings(nextSettings);
       set({ settings: nextSettings });
     }
-    const [projects, rawDocs] = await Promise.all([
+    const [storedProjects, rawDocs] = await Promise.all([
       dbGetAllProjects(),
       dbGetAllDocuments(),
     ]);
-    const reAudited = auditAllDocuments(rawDocs, get().settings);
+    const workspaceDocs = rawDocs.map(normalizeWorkspaceDocument);
+    const projects = ensureWorkspaceProjects(
+      storedProjects,
+      workspaceDocs,
+      get().settings.companyName || 'المشروع العام'
+    );
+    await Promise.all(projects.map((project) => dbPutProject(project)));
+    const reAudited = auditAllDocuments(workspaceDocs, get().settings);
     await dbPutManyDocuments(reAudited);
     set({
       projects,
       documents: reAudited.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '')),
     });
-    get().addToast('Local backup restored successfully.', 'success');
+    const skippedCount = (backupData.documents || []).length - restoredDocs.length;
+    get().addToast(
+      `تمت استعادة ${restoredDocs.length} مستند للعضو الحالي؛ تم تجاهل ${skippedCount} مستند غير منسوب إليه للحفاظ على ملفات بقية الأعضاء.`,
+      skippedCount > 0 ? 'warning' : 'success'
+    );
   },
 
-  clearAllLocalData: async () => {
-    await dbClearAll();
-    set({ projects: [], documents: [] });
-    get().addToast('All local documents cleared.', 'info');
+  claimDocument: async (docId) => {
+    const activeMemberId = get().activeMemberId;
+    const existing = get().documents.find((doc) => doc.id === docId);
+    if (!activeMemberId) {
+      get().addToast('اختر عضواً من الفريق قبل إسناد المستند.', 'warning');
+      return false;
+    }
+    if (!existing || existing.uploadedBy) {
+      get().addToast('لا يمكن إسناد هذا المستند؛ فهو غير موجود أو منسوب بالفعل.', 'warning');
+      return false;
+    }
+    const updated = {
+      ...existing,
+      uploadedBy: activeMemberId,
+      updatedAt: new Date().toISOString(),
+    };
+    const reAudited = auditAllDocuments(
+      get().documents.map((doc) => (doc.id === docId ? updated : doc)),
+      get().settings
+    );
+    await dbPutManyDocuments(reAudited);
+    set({ documents: reAudited });
+    get().addToast(`تم إسناد "${existing.fileName}" إلى العضو الحالي.`, 'success');
+    return true;
+  },
+
+  clearCurrentMemberDocuments: async () => {
+    const activeMemberId = get().activeMemberId;
+    if (!activeMemberId) {
+      get().addToast('اختر عضواً من الفريق قبل حذف مستنداته.', 'warning');
+      return;
+    }
+    const ownedDocs = get().documents.filter((doc) => doc.uploadedBy === activeMemberId);
+    await Promise.all(ownedDocs.map((doc) => dbDeleteDocument(doc.id)));
+    const remaining = get().documents.filter((doc) => doc.uploadedBy !== activeMemberId);
+    const reAudited = auditAllDocuments(remaining, get().settings);
+    await dbPutManyDocuments(reAudited);
+    set({ documents: reAudited });
+    get().addToast(`تم حذف ${ownedDocs.length} مستند للعضو الحالي دون التأثير على بقية الفريق.`, 'info');
   },
 }));
