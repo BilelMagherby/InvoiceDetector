@@ -8,6 +8,7 @@ import {
   FileDown,
   FolderPlus,
   Loader2,
+  Menu,
   Pencil,
   RotateCcw,
   Search,
@@ -16,6 +17,7 @@ import {
   Trash2,
   UploadCloud,
   Users,
+  X,
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
@@ -75,6 +77,37 @@ function SortIcon({ field, sortField, sortDir }) {
   );
 }
 
+const ARCHIVE_CATEGORIES = [
+  { id: '00_ADMIN', label: '00 - الإدارة', color: 'slate' },
+  { id: '01_PURCHASES', label: '01 - المشتريات', color: 'sky' },
+  { id: '02_SALES', label: '02 - المبيعات', color: 'emerald' },
+  { id: '03_CREDIT_NOTES', label: '03 - إشعارات دائنة', color: 'amber' },
+  { id: '04_BANK', label: '04 - البنك', color: 'indigo' },
+  { id: '05_CASH_EXPENSES', label: '05 - المصاريف النقدية', color: 'orange' },
+  { id: '06_TAX_VAT', label: '06 - الضريبة VAT', color: 'violet' },
+  { id: '07_ZAKAT', label: '07 - الزكاة', color: 'teal' },
+  { id: '08_FIXED_ASSETS', label: '08 - الأصول الثابتة', color: 'cyan' },
+  { id: '09_INVENTORY', label: '09 - المخزون', color: 'lime' },
+  { id: '10_PAYROLL', label: '10 - الرواتب', color: 'rose' },
+  { id: '11_ACCOUNTING_EXPORTS', label: '11 - صادرات المحاسبة', color: 'blue' },
+  { id: '99_EXCEPTIONS', label: '99 - الاستثناءات', color: 'red' },
+];
+
+const ARCHIVE_MONTHS = [
+  ['2026-01', '01_JAN'],
+  ['2026-02', '02_FEB'],
+  ['2026-03', '03_MAR'],
+  ['2026-04', '04_APR'],
+  ['2026-05', '05_MAY'],
+  ['2026-06', '06_JUN'],
+  ['2026-07', '07_JUL'],
+  ['2026-08', '08_AUG'],
+  ['2026-09', '09_SEP'],
+  ['2026-10', '10_OCT'],
+  ['2026-11', '11_NOV'],
+  ['2026-12', '12_DEC'],
+];
+
 export function AuditWorkspacePage() {
   const documents = useAppStore((s) => s.documents);
   const projects = useAppStore((s) => s.projects);
@@ -111,6 +144,10 @@ export function AuditWorkspacePage() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [activeNav, setActiveNav] = useState('dashboard');
+  const [archiveCategory, setArchiveCategory] = useState('all');
+  const [archiveMonth, setArchiveMonth] = useState('all');
 
   const fileInputRef = useRef(null);
 
@@ -128,8 +165,10 @@ export function AuditWorkspacePage() {
       memberId: memberFilter,
       projectId: projectFilter,
       period: periodFilter,
+      archiveCategory,
+      archiveMonth,
     }),
-    [documents, memberFilter, projectFilter, periodFilter]
+    [documents, memberFilter, projectFilter, periodFilter, archiveCategory, archiveMonth]
   );
   const overview = useMemo(
     () => computeFinancialAuditOverview(scopedDocs, settings),
@@ -242,6 +281,10 @@ export function AuditWorkspacePage() {
               uploadedBy: activeMemberId,
               projectId: uploadProjectId,
               accountingPeriod: item.accountingPeriod || getAccountingPeriod(item),
+              archiveCategory: archiveCategory === 'all' || archiveCategory === 'unclassified'
+                ? ''
+                : archiveCategory,
+              archivePeriod: archiveMonth === 'all' ? '' : archiveMonth,
             },
             file
           );
@@ -301,12 +344,64 @@ export function AuditWorkspacePage() {
     }
   };
 
+  const navigateToSection = (id, navId = id) => {
+    setActiveNav(navId);
+    setSidebarOpen(false);
+    const archiveCategoryItem = ARCHIVE_CATEGORIES.find((category) => category.id === navId);
+    if (archiveCategoryItem) {
+      setArchiveCategory(archiveCategoryItem.id);
+      setPage(1);
+    } else if (navId === 'dashboard' || navId === 'documents') {
+      setArchiveCategory('all');
+      setPage(1);
+    }
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const sidebarGroups = [
+    {
+      label: 'التنقل الرئيسي',
+      items: [
+        { id: 'dashboard', label: 'لوحة التدقيق', target: 'dashboard-section' },
+        { id: 'documents', label: 'سجل المستندات', target: 'invoice-register' },
+        { id: 'discrepancies', label: 'التناقضات والمكررات', target: 'discrepancies-section' },
+        { id: 'audit-summary', label: 'ملخص التدقيق', target: 'audit-summary-section' },
+      ],
+    },
+    {
+      label: 'هيكل أرشيف 2026',
+      items: [
+        { id: '00_ADMIN', label: '00 - الإدارة', target: 'archive-browser' },
+        { id: '01_PURCHASES', label: '01 - المشتريات', target: 'archive-browser' },
+        { id: '02_SALES', label: '02 - المبيعات', target: 'archive-browser' },
+        { id: '03_CREDIT_NOTES', label: '03 - إشعارات دائنة', target: 'archive-browser' },
+        { id: '04_BANK', label: '04 - البنك', target: 'archive-browser' },
+        { id: '05_CASH_EXPENSES', label: '05 - المصاريف النقدية', target: 'archive-browser' },
+        { id: '06_TAX_VAT', label: '06 - الضريبة VAT', target: 'archive-browser' },
+        { id: '07_ZAKAT', label: '07 - الزكاة', target: 'archive-browser' },
+        { id: '08_FIXED_ASSETS', label: '08 - الأصول الثابتة', target: 'archive-browser' },
+        { id: '09_INVENTORY', label: '09 - المخزون', target: 'archive-browser' },
+        { id: '10_PAYROLL', label: '10 - الرواتب', target: 'archive-browser' },
+        { id: '11_ACCOUNTING_EXPORTS', label: '11 - صادرات المحاسبة', target: 'archive-browser' },
+        { id: '99_EXCEPTIONS', label: '99 - الاستثناءات', target: 'archive-browser' },
+      ],
+    },
+  ];
+
   return (
     <div dir="rtl" className="min-h-screen bg-slate-100 text-slate-900 pb-12">
       {/* Top Toolbar */}
       <div className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
         <div className="mx-auto max-w-[1440px] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700"
+              aria-label="فتح القائمة الجانبية"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#133b6c] text-white font-bold text-sm">
               SI
             </div>
@@ -383,7 +478,64 @@ export function AuditWorkspacePage() {
         </div>
       </div>
 
-      <div className="mx-auto max-w-[1440px] px-4 sm:px-6 pt-5 space-y-5">
+      {sidebarOpen && (
+        <button
+          type="button"
+          aria-label="إغلاق القائمة الجانبية"
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-slate-950/30 lg:hidden"
+        />
+      )}
+
+      <div className="mx-auto max-w-[1440px] px-3 sm:px-5 pt-4 pb-10 flex items-start gap-4">
+        <aside
+          className={`fixed lg:sticky top-0 lg:top-[73px] right-0 lg:right-auto z-50 lg:z-20 h-screen lg:h-[calc(100vh-89px)] w-[278px] lg:w-[240px] shrink-0 overflow-y-auto border-l border-slate-200 bg-white shadow-2xl lg:shadow-sm transition-transform duration-200 ${
+            sidebarOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
+          }`}
+        >
+          <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
+            <span className="text-sm font-bold text-slate-900">القائمة الجانبية</span>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              aria-label="إغلاق القائمة"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="p-3 space-y-4">
+            {sidebarGroups.map((group) => (
+              <div key={group.label}>
+                <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {group.label}
+                </div>
+                <div className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const active = activeNav === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => navigateToSection(item.target, item.id)}
+                        className={`w-full rounded-lg px-3 py-2 text-right text-xs font-semibold transition-colors ${
+                          active
+                            ? 'bg-[#133b6c] text-white shadow-sm'
+                            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </aside>
+
+        <main className="min-w-0 flex-1 space-y-5" id="dashboard-section">
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <label className="text-xs font-semibold text-slate-700">
@@ -504,6 +656,110 @@ export function AuditWorkspacePage() {
                 <div className="mt-0.5 font-bold text-slate-900">{count}</div>
               </div>
             ))}
+          </div>
+        </section>
+
+        <section
+          id="archive-browser"
+          className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">أرشيف الفواتير والمستندات 2026</h2>
+              <p className="mt-1 text-[11px] text-slate-500">
+                اختر القسم والشهر، ثم ارفع المستندات وسندرجها في هذا القسم محلياً.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={archiveCategory === 'all'}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#133b6c] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0f2f57] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <UploadCloud className="h-3.5 w-3.5" />
+              رفع إلى القسم المحدد
+            </button>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="text-xs font-semibold text-slate-700">
+              قسم الأرشيف
+              <select
+                value={archiveCategory}
+                onChange={(event) => {
+                  setArchiveCategory(event.target.value);
+                  setPage(1);
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="all">جميع أقسام الأرشيف</option>
+                <option value="unclassified">غير مصنف</option>
+                {ARCHIVE_CATEGORIES.map((category) => (
+                  <option key={category.id} value={category.id}>{category.label}</option>
+                ))}
+              </select>
+            </label>
+
+            <label className="text-xs font-semibold text-slate-700">
+              شهر 2026
+              <select
+                value={archiveMonth}
+                onChange={(event) => {
+                  setArchiveMonth(event.target.value);
+                  setPage(1);
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="all">جميع الأشهر</option>
+                {ARCHIVE_MONTHS.map(([month, folder]) => (
+                  <option key={month} value={month}>{folder} / {month}</option>
+                ))}
+              </select>
+            </label>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+              <div className="text-slate-500">الموقع المنطقي للمستندات</div>
+              <div className="mt-1 break-all font-mono text-[11px] font-semibold text-slate-800" dir="ltr">
+                Saudi_Invoice_Archive_2026/
+                {archiveCategory === 'all'
+                  ? 'SELECT_CATEGORY'
+                  : `${archiveCategory}/2026/${
+                      archiveMonth === 'all'
+                        ? 'SELECT_MONTH'
+                        : ARCHIVE_MONTHS.find(([month]) => month === archiveMonth)?.[1] || 'SELECT_MONTH'
+                    }`}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+            {ARCHIVE_CATEGORIES.map((category) => {
+              const count = documents.filter((doc) => {
+                if (doc.archiveCategory !== category.id) return false;
+                return archiveMonth === 'all' ||
+                  doc.archivePeriod === archiveMonth ||
+                  getAccountingPeriod(doc) === archiveMonth;
+              }).length;
+              return (
+                <button
+                  key={category.id}
+                  type="button"
+                  onClick={() => {
+                    setArchiveCategory(category.id);
+                    setActiveNav(category.id);
+                    setPage(1);
+                  }}
+                  className={`rounded-lg border px-3 py-2 text-right text-[11px] font-semibold transition-colors ${
+                    archiveCategory === category.id
+                      ? 'border-[#133b6c] bg-sky-50 text-[#133b6c]'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-sky-300 hover:bg-sky-50'
+                  }`}
+                >
+                  <span className="block">{category.label}</span>
+                  <span className="mt-1 block font-mono text-slate-400">{count} مستند</span>
+                </button>
+              );
+            })}
           </div>
         </section>
 
@@ -650,7 +906,7 @@ export function AuditWorkspacePage() {
           </div>
 
           {/* Section 1 Heading & Filter Controls */}
-          <div className="space-y-3">
+          <div id="invoice-register" className="scroll-mt-24 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-base font-bold text-[#133b6c]">
                 1. السجل الموحد للفواتير والوصولات الفريدة ({summaryCards.uniqueTransactions} عملية
@@ -1036,7 +1292,7 @@ export function AuditWorkspacePage() {
           </div>
 
           {/* Section 2: قائمة التناقضات والملفات المكررة والوثائق الناقصة */}
-          <div className="space-y-2.5 pt-2">
+          <div id="discrepancies-section" className="scroll-mt-24 space-y-2.5 pt-2">
             <h2 className="text-base font-bold text-[#133b6c]">
               2. قائمة التناقضات والملفات المكررة والوثائق الناقصة (Discrepancies & Missing Documents)
             </h2>
@@ -1059,7 +1315,7 @@ export function AuditWorkspacePage() {
           </div>
 
           {/* Section 3: ملخص التدقيق والاستفسارات المطلوبة */}
-          <div className="space-y-2.5 pt-2">
+          <div id="audit-summary-section" className="scroll-mt-24 space-y-2.5 pt-2">
             <h2 className="text-base font-bold text-[#133b6c]">
               3. ملخص التدقيق والاستفسارات المطلوبة (Audit Summary)
             </h2>
@@ -1101,6 +1357,7 @@ export function AuditWorkspacePage() {
             </div>
           </div>
         </div>
+        </main>
       </div>
 
       <DocumentPreviewModal

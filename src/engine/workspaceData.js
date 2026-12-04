@@ -27,6 +27,8 @@ export function normalizeWorkspaceDocument(doc) {
   return {
     ...doc,
     projectId: doc.projectId || DEFAULT_PROJECT_ID,
+    archiveCategory: doc.archiveCategory || '',
+    archivePeriod: doc.archivePeriod || '',
     uploadedBy: TEAM_MEMBER_IDS.has(doc.uploadedBy) ? doc.uploadedBy : '',
     accountingPeriod: getAccountingPeriod(doc),
   };
@@ -84,7 +86,7 @@ export function getWorkspaceQualitySummary(documents = [], projects = []) {
 
 export function filterWorkspaceDocuments(
   documents = [],
-  { memberId = 'all', projectId = 'all', period = 'all' } = {}
+  { memberId = 'all', projectId = 'all', period = 'all', archiveCategory = 'all', archiveMonth = 'all' } = {}
 ) {
   return documents.filter((doc) => {
     const memberMatches =
@@ -96,6 +98,15 @@ export function filterWorkspaceDocuments(
     const periodMatches =
       period === 'all' ||
       (period === 'unassigned' ? !getAccountingPeriod(doc) : getAccountingPeriod(doc) === period);
-    return memberMatches && projectMatches && periodMatches;
+    const categoryMatches =
+      archiveCategory === 'all' ||
+      (archiveCategory === 'unclassified'
+        ? !doc.archiveCategory
+        : doc.archiveCategory === archiveCategory);
+    const archiveMonthMatches =
+      archiveMonth === 'all' ||
+      doc.archivePeriod === archiveMonth ||
+      getAccountingPeriod(doc) === archiveMonth;
+    return memberMatches && projectMatches && periodMatches && categoryMatches && archiveMonthMatches;
   });
 }

@@ -173,6 +173,8 @@ export const useAppStore = create((set, get) => ({
     const newDoc = {
       id,
       projectId: docInput.projectId || DEFAULT_PROJECT_ID,
+      archiveCategory: docInput.archiveCategory || '',
+      archivePeriod: docInput.archivePeriod || '',
       uploadedBy,
       accountingPeriod: docInput.accountingPeriod || getAccountingPeriod(docInput),
       fileName: docInput.fileName,
