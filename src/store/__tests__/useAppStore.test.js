@@ -121,4 +121,15 @@ describe('Member-owned invoice actions', () => {
       'restored-asma',
     ]);
   });
+
+  it('assigns scanned documents into an archive category and persists to IndexedDB', async () => {
+    const count = await useAppStore
+      .getState()
+      .assignDocumentsToArchive(['existing'], '01_PURCHASES', '01 - المشتريات');
+
+    expect(count).toBe(1);
+    expect(useAppStore.getState().documents[0].archiveCategory).toBe('01_PURCHASES');
+    expect(useAppStore.getState().documents[0].archivePeriod).toBe('2026-03');
+    expect(dbPutManyDocuments).toHaveBeenCalledOnce();
+  });
 });

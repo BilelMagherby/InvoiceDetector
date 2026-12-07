@@ -7,6 +7,7 @@ import {
   Copy,
   Eye,
   FileDown,
+  FolderCheck,
   FolderPlus,
   Loader2,
   Menu,
@@ -20,6 +21,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { CategoryPdfModal } from '../components/CategoryPdfModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { InvoiceEditModal } from '../components/InvoiceEditModal';
@@ -123,6 +125,7 @@ export function AuditWorkspacePage() {
   const markDocumentVerified = useAppStore((s) => s.markDocumentVerified);
   const clearDuplicateFlag = useAppStore((s) => s.clearDuplicateFlag);
   const deleteDocument = useAppStore((s) => s.deleteDocument);
+  const assignDocumentsToArchive = useAppStore((s) => s.assignDocumentsToArchive);
   const clearCurrentMemberDocuments = useAppStore((s) => s.clearCurrentMemberDocuments);
   const addToast = useAppStore((s) => s.addToast);
 
@@ -150,6 +153,10 @@ export function AuditWorkspacePage() {
   const [activeNav, setActiveNav] = useState('dashboard');
   const [archiveCategory, setArchiveCategory] = useState('all');
   const [archiveMonth, setArchiveMonth] = useState('all');
+  const [targetArchiveCategory, setTargetArchiveCategory] = useState('01_PURCHASES');
+  const [selectedDocIds, setSelectedDocIds] = useState([]);
+  const [lastScannedDocIds, setLastScannedDocIds] = useState([]);
+  const [pdfModalCategory, setPdfModalCategory] = useState(null);
 
   const fileInputRef = useRef(null);
 
@@ -267,6 +274,7 @@ export function AuditWorkspacePage() {
     setProcessingList((prev) => [...prev, ...jobs]);
 
     let addedCount = 0;
+    const newlyAddedIds = [];
     for (let i = 0; i < valid.length; i += 1) {
       const file = valid[i];
       const jobKey = jobs[i].key;
@@ -283,7 +291,7 @@ export function AuditWorkspacePage() {
           (warnMsg) => addToast(warnMsg, 'warning')
         );
         for (const item of extractedItems) {
-          await addDocumentWithBlob(
+          const savedDoc = await addDocumentWithBlob(
             {
               ...item,
               uploadedBy: activeMemberId,
@@ -296,6 +304,7 @@ export function AuditWorkspacePage() {
             },
             file
           );
+          if (savedDoc?.id) newlyAddedIds.push(savedDoc.id);
           addedCount += 1;
         }
       } catch (err) {
@@ -306,6 +315,7 @@ export function AuditWorkspacePage() {
     }
 
     if (addedCount > 0) {
+      setLastScannedDocIds(newlyAddedIds);
       addToast(`تم استيراد ومراجعة ${addedCount} مستند تلقائياً.`, 'success');
     }
   };
@@ -373,6 +383,7 @@ export function AuditWorkspacePage() {
     if (archiveCategoryItem) {
       setArchiveCategory(archiveCategoryItem.id);
       setPage(1);
+      setPdfModalCategory(archiveCategoryItem);
     } else if (navId === 'dashboard' || navId === 'documents') {
       setArchiveCategory('all');
       setPage(1);
@@ -779,6 +790,7 @@ export function AuditWorkspacePage() {
                     setArchiveCategory(category.id);
                     setActiveNav(category.id);
                     setPage(1);
+                    setPdfModalCategory(category);
                   }}
                   className={`rounded-lg border px-3 py-2 text-right text-[11px] font-semibold transition-colors ${
                     archiveCategory === category.id
@@ -787,7 +799,9 @@ export function AuditWorkspacePage() {
                   }`}
                 >
                   <span className="block">{category.label}</span>
-                  <span className="mt-1 block font-mono text-slate-400">{count} مستند</span>
+                  <span className="mt-1 block font-mono text-slate-400">
+                    {count} مستند • عرض PDF
+                  </span>
                 </button>
               );
             })}
@@ -878,6 +892,65 @@ export function AuditWorkspacePage() {
                   <div className="mt-1 text-[11px] text-slate-500">{job.stage}</div>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* Post-scan Archive Assignment Bar */}
+        {documents.length > 0 && (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-emerald-950">
+              <FolderCheck className="h-4 w-4 text-emerald-700 shrink-0" />
+              <span>
+                {selectedDocIds.length > 0
+                  ? `تم تحديد ${selectedDocIds.length} فاتورة لإضافتها إلى الأرشيف:`
+                  : lastScannedDocIds.length > 0
+                  ? `تم فحص ${lastScannedDocIds.length} فاتورة جديدة — أضف نتائج الفحص إلى أحد أقسام الأرشيف:`
+                  : `أضف الفواتير الظاهرة (${displayedDocs.length}) إلى أحد أقسام الأرشيف:`}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={targetArchiveCategory}
+                onChange={(e) => setTargetArchiveCategory(e.target.value)}
+                className="rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-[#133b6c] focus:outline-none"
+              >
+                {ARCHIVE_CATEGORIES.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const targetIds =
+                    selectedDocIds.length > 0
+                      ? selectedDocIds
+                      : lastScannedDocIds.length > 0
+                      ? lastScannedDocIds
+                      : displayedDocs.map((d) => d.id);
+                  if (targetIds.length === 0) {
+                    addToast('لا توجد فواتير لإضافتها.', 'warning');
+                    return;
+                  }
+                  const catObj = ARCHIVE_CATEGORIES.find((c) => c.id === targetArchiveCategory);
+                  await assignDocumentsToArchive(
+                    targetIds,
+                    targetArchiveCategory,
+                    catObj?.label || targetArchiveCategory,
+                    archiveMonth === 'all' ? '' : archiveMonth
+                  );
+                  setSelectedDocIds([]);
+                  setLastScannedDocIds([]);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 shadow-xs"
+              >
+                <FolderCheck className="h-3.5 w-3.5" />
+                إضافة نتائج الفحص إلى القسم
+              </button>
             </div>
           </div>
         )}
@@ -1001,6 +1074,27 @@ export function AuditWorkspacePage() {
               <table className="w-full text-right text-xs border-collapse">
                 <thead>
                   <tr className="bg-[#133b6c] text-white text-[11px]">
+                    <th className="px-2 py-3 font-semibold border-l border-slate-500/40 text-center w-9">
+                      <input
+                        type="checkbox"
+                        aria-label="تحديد الكل"
+                        checked={
+                          paginatedDocs.length > 0 &&
+                          paginatedDocs.every((d) => selectedDocIds.includes(d.id))
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedDocIds((prev) =>
+                              Array.from(new Set([...prev, ...paginatedDocs.map((d) => d.id)]))
+                            );
+                          } else {
+                            const pageIds = new Set(paginatedDocs.map((d) => d.id));
+                            setSelectedDocIds((prev) => prev.filter((id) => !pageIds.has(id)));
+                          }
+                        }}
+                        className="rounded border-slate-300"
+                      />
+                    </th>
                     <th className="px-2.5 py-3 font-semibold border-l border-slate-500/40 text-center w-10">
                       #
                     </th>
@@ -1063,7 +1157,7 @@ export function AuditWorkspacePage() {
                 <tbody className="divide-y divide-slate-200">
                   {paginatedDocs.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
+                      <td colSpan={11} className="px-4 py-12 text-center text-slate-400">
                         {scopedDocs.length === 0
                           ? 'لم يتم رفع أي فواتير بعد. اسحب الفواتير أو الإيصالات أعلاه لبدء التدقيق المالي التلقائي.'
                           : 'لا توجد مستندات مطابقة للبحث أو التصفية.'}
@@ -1086,6 +1180,21 @@ export function AuditWorkspacePage() {
                               : 'bg-slate-50/60 hover:bg-slate-100/70'
                           }
                         >
+                          <td className="px-2 py-2.5 text-center border-l border-slate-200">
+                            <input
+                              type="checkbox"
+                              aria-label={`تحديد ${doc.fileName}`}
+                              checked={selectedDocIds.includes(doc.id)}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedDocIds((prev) => [...prev, doc.id]);
+                                } else {
+                                  setSelectedDocIds((prev) => prev.filter((id) => id !== doc.id));
+                                }
+                              }}
+                              className="rounded border-slate-300 text-[#133b6c]"
+                            />
+                          </td>
                           <td className="px-2.5 py-2.5 text-center font-semibold text-slate-700 border-l border-slate-200">
                             {rowNum}
                           </td>
@@ -1242,7 +1351,7 @@ export function AuditWorkspacePage() {
                 {scopedDocs.length > 0 && (
                   <tfoot>
                     <tr className="bg-[#e8edf5] font-bold text-slate-900 border-t-2 border-slate-300 text-xs">
-                      <td colSpan={5} className="px-3 py-3 border-l border-slate-300">
+                      <td colSpan={6} className="px-3 py-3 border-l border-slate-300">
                         المجموع الصافي للمصاريف الفعلية ({summaryCards.uniqueTransactions} عملية
                         فريدة بعد استبعاد التكرار)
                       </td>
@@ -1421,6 +1530,24 @@ export function AuditWorkspacePage() {
       />
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <CategoryPdfModal
+        category={pdfModalCategory}
+        docs={
+          pdfModalCategory
+            ? documents.filter((d) => {
+                if (d.archiveCategory !== pdfModalCategory.id) return false;
+                return (
+                  archiveMonth === 'all' ||
+                  d.archivePeriod === archiveMonth ||
+                  getAccountingPeriod(d) === archiveMonth
+                );
+              })
+            : []
+        }
+        settings={settings}
+        onClose={() => setPdfModalCategory(null)}
+      />
 
       <ConfirmModal
         open={Boolean(deleteTarget)}

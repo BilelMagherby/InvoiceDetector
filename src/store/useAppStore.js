@@ -190,6 +190,8 @@ export const useAppStore = create((set, get) => ({
       date: docInput.date || '',
       time: docInput.time || '',
       printDate: docInput.printDate || '',
+      dateDiscrepancy: docInput.dateDiscrepancy || '',
+      hasItemization: Boolean(docInput.hasItemization),
       supplierName: docInput.supplierName || '',
       supplierVat: docInput.supplierVat || '',
       documentType: docInput.documentType || 'Unknown Document',
@@ -254,6 +256,34 @@ export const useAppStore = create((set, get) => ({
     set({ documents: reAudited });
     get().addToast(`"${updated.fileName}" updated and totals recalculated.`, 'success');
     return reAudited.find((d) => d.id === docId);
+  },
+
+  assignDocumentsToArchive: async (docIds, archiveCategory, categoryLabel = '', archivePeriod = '') => {
+    const idSet = new Set(docIds || []);
+    if (idSet.size === 0 || !archiveCategory) return 0;
+    const now = new Date().toISOString();
+    let updatedCount = 0;
+
+    const nextDocs = get().documents.map((d) => {
+      if (!idSet.has(d.id)) return d;
+      updatedCount += 1;
+      return {
+        ...d,
+        archiveCategory,
+        archivePeriod: archivePeriod || d.archivePeriod || getAccountingPeriod(d),
+        updatedAt: now,
+      };
+    });
+
+    if (updatedCount === 0) return 0;
+    const reAudited = auditAllDocuments(nextDocs, get().settings);
+    await dbPutManyDocuments(reAudited);
+    set({ documents: reAudited });
+    get().addToast(
+      `تمت إضافة ${updatedCount} مستند إلى قسم "${categoryLabel || archiveCategory}".`,
+      'success'
+    );
+    return updatedCount;
   },
 
   markDocumentVerified: async (docId) => {

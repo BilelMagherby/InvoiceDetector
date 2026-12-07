@@ -20,7 +20,7 @@ function computeArabicPeriod(documents) {
   return `${formatDateDdMmYyyy(dates[0])} – ${formatDateDdMmYyyy(dates[dates.length - 1])}`;
 }
 
-function buildArabicPdfHtml({ overview, settings }) {
+function buildArabicPdfHtml({ overview, settings, reportTitle = 'تقرير التدقيق المالي ومراجعة الفواتير', categoryLabel = '' }) {
   const currency = settings.currency || 'ر.س';
   const vatPct = ((settings.vatRate ?? 0.15) * 100).toFixed(0);
   const { uniqueDocs, diagnosticBullets, summaryCards, finalSummary } = overview;
@@ -144,10 +144,11 @@ function buildArabicPdfHtml({ overview, settings }) {
       <!-- Top Header matching reference PDF -->
       <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2.5px solid #133b6c;padding-bottom:10px;margin-bottom:14px;">
         <div>
-          <div style="font-size:21px;font-weight:800;color:#133b6c;">تقرير التدقيق المالي ومراجعة الفواتير</div>
-          <div style="font-size:12px;color:#475569;margin-top:4px;">${escapeHtml(settings.companyName || 'المشروع العام')} — الفترة: ${escapeHtml(period)}</div>
+          <div style="font-size:21px;font-weight:800;color:#133b6c;">${escapeHtml(reportTitle)}</div>
+          <div style="font-size:12px;color:#475569;margin-top:4px;">${escapeHtml(settings.companyName || 'المشروع العام')}${categoryLabel ? ` — القسم: ${escapeHtml(categoryLabel)}` : ''} — الفترة: ${escapeHtml(period)}</div>
         </div>
         <div style="font-size:11px;color:#334155;text-align:left;line-height:1.6;">
+          <div>تاريخ التقرير: <strong>${escapeHtml(formatDateDdMmYyyy(new Date().toISOString().slice(0, 10)))}</strong></div>
           <div>عدد الملفات المرفوعة: <strong>${summaryCards.totalImportedDocuments} ملفاً</strong></div>
           <div>العمليات الفعلية المعتمدة: <strong>${summaryCards.uniqueTransactions} عملية (${summaryCards.duplicateDocuments} مكررة مستبعدة)</strong></div>
         </div>
@@ -210,9 +211,8 @@ function buildArabicPdfHtml({ overview, settings }) {
   </html>`;
 }
 
-export async function exportFinancialAuditPdf({ overview, settings }) {
+async function renderHtmlToJsPdf(html) {
   const { default: html2canvas } = await import('html2canvas');
-  const html = buildArabicPdfHtml({ overview, settings });
 
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
@@ -242,7 +242,7 @@ export async function exportFinancialAuditPdf({ overview, settings }) {
     const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     const pageWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();
-    const usableHeight = pageHeight - 10; // reserve footer strip
+    const usableHeight = pageHeight - 10;
     const imgWidth = pageWidth;
     const imgHeight = (canvas.height * imgWidth) / canvas.width;
 
@@ -254,7 +254,6 @@ export async function exportFinancialAuditPdf({ overview, settings }) {
       const yOffset = -(p * usableHeight);
       pdf.addImage(imgData, 'PNG', 0, yOffset, imgWidth, imgHeight);
 
-      // Clean white footer strip + page numbering
       pdf.setFillColor(255, 255, 255);
       pdf.rect(0, pageHeight - 10, pageWidth, 10, 'F');
       pdf.setFontSize(8);
@@ -262,8 +261,28 @@ export async function exportFinancialAuditPdf({ overview, settings }) {
       pdf.text(`Page ${p + 1} of ${totalPages}`, 14, pageHeight - 4);
     }
 
-    pdf.save(`financial-audit-report-${new Date().toISOString().slice(0, 10)}.pdf`);
+    return pdf;
   } finally {
     document.body.removeChild(iframe);
   }
+}
+
+export async function exportFinancialAuditPdf({ overview, settings }) {
+  const html = buildArabicPdfHtml({ overview, settings });
+  const pdf = await renderHtmlToJsPdf(html);
+  pdf.save(`financial-audit-report-${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+export async function generateCategoryPdfBlob({ categoryId, categoryLabel, overview, settings }) {
+  const html = buildArabicPdfHtml({
+    overview,
+    settings,
+    reportTitle: `تقرير قسم الأرشيف: ${categoryLabel}`,
+    categoryLabel,
+  });
+  const pdf = await renderHtmlToJsPdf(html);
+  const blob = pdf.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+  const fileName = `archive-${categoryId}-${new Date().toISOString().slice(0, 10)}.pdf`;
+  return { blobUrl, fileName };
 }
