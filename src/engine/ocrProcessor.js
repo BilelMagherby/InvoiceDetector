@@ -3,9 +3,25 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { createWorker } from 'tesseract.js';
 import { extractWithGemini, resolveGeminiApiKey } from './geminiExtractor';
 import { computeFileSha256 } from './hash';
-import { parseInvoiceText } from './invoiceParser';
+import { normalizeInvoiceText, parseInvoiceText } from './invoiceParser';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+function isGarbledPdfText(text = '') {
+  if (!text) return true;
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return true;
+
+  // Replacement characters or Private Use Area glyphs indicate broken ToUnicode font maps
+  const brokenChars = (trimmed.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
+  if (brokenChars > 3 && brokenChars / trimmed.length > 0.05) {
+    return true;
+  }
+
+  // Must contain enough real Arabic/Latin/digit characters
+  const readable = (trimmed.match(/[A-Za-z0-9\u0600-\u06FF]/g) || []).length;
+  return readable < 15;
+}
 
 async function runTesseractOnSource(source, lang = 'eng+ara', onProgress) {
   let worker = null;
@@ -20,7 +36,7 @@ async function runTesseractOnSource(source, lang = 'eng+ara', onProgress) {
     const result = await worker.recognize(source);
     return {
       text: result?.data?.text || '',
-      confidence: typeof result?.data?.confidence === 'number' ? result?.data?.confidence : 0,
+      confidence: typeof result?.data?.confidence === 'number' ? result.data?.confidence : 0,
     };
   } finally {
     if (worker) {
@@ -39,8 +55,6 @@ async function extractSinglePdfPageText(page, pageNum, totalPages, settings, onP
   }
   const textContent = await page.getTextContent();
 
-  // Sort items top-to-bottom (Y descending in PDF space), grouping items within 6pt into rows,
-  // then left-to-right (X ascending) within each row so label & amount stay together.
   const rawItems = textContent.items
     .filter((item) => 'str' in item && item.str && item.str.trim() !== '')
     .map((item) => ({
@@ -70,10 +84,10 @@ async function extractSinglePdfPageText(page, pageNum, totalPages, settings, onP
       .map((it) => it.str)
       .join(' ')
   );
-  const nativeText = pageLines.join('\n').trim();
+  const nativeText = normalizeInvoiceText(pageLines.join('\n')).trim();
 
   const minNative = Number(settings.minTextLengthForPdfNative ?? 40);
-  if (nativeText.length >= minNative) {
+  if (nativeText.length >= minNative && !isGarbledPdfText(nativeText)) {
     return {
       rawText: nativeText,
       ocrConfidence: 95,
@@ -81,7 +95,7 @@ async function extractSinglePdfPageText(page, pageNum, totalPages, settings, onP
     };
   }
 
-  // Fallback to high-DPI canvas + Tesseract OCR for scanned page
+  // Fallback to high-DPI canvas + Tesseract OCR for scanned or broken-encoding PDF page
   const viewport = page.getViewport({ scale: 2.5 });
   const canvas = document.createElement('canvas');
   canvas.width = viewport.width;
@@ -99,17 +113,22 @@ async function extractSinglePdfPageText(page, pageNum, totalPages, settings, onP
     }
   );
   return {
-    rawText: res.text.trim() || nativeText,
+    rawText: normalizeInvoiceText(res.text).trim() || nativeText,
     ocrConfidence: res.confidence,
     extractionMethod: 'PDF.js + Tesseract OCR',
   };
 }
 
 /**
- * Processes an uploaded PDF or image locally.
- * When `splitPdfPages` is true and a PDF has multiple pages, returns one extracted item per page.
+ * Processes an uploaded PDF or image via Gemini (when configured) or local PDF.js + Tesseract OCR.
  */
-export async function processDocumentFile(file, settings, onProgress, splitPdfPages = false) {
+export async function processDocumentFile(
+  file,
+  settings,
+  onProgress,
+  splitPdfPages = false,
+  onWarning = null
+) {
   if (typeof onProgress === 'function') onProgress('حساب البصمة الرقمية SHA-256', 5);
   const fileHash = await computeFileSha256(file);
   const vatRate = Number(settings.vatRate ?? 0.15);
@@ -127,6 +146,10 @@ export async function processDocumentFile(file, settings, onProgress, splitPdfPa
     } catch (err) {
       if (mode === 'gemini') {
         throw err;
+      }
+      const errMsg = err?.message || 'خطأ غير معروف في Gemini';
+      if (typeof onWarning === 'function') {
+        onWarning(`تعذر استخدام Gemini (${errMsg}) — تم التحويل للمعالج المحلي.`);
       }
       if (typeof onProgress === 'function') {
         onProgress('تعذر Gemini — جاري التحويل للمعالج المحلي', 12);
@@ -176,7 +199,6 @@ export async function processDocumentFile(file, settings, onProgress, splitPdfPa
         return results;
       }
 
-      // Single document across pages
       let combinedText = '';
       let totalConf = 0;
       let method = 'PDF.js';
@@ -231,7 +253,6 @@ export async function processDocumentFile(file, settings, onProgress, splitPdfPa
     }
   }
 
-  // Image file
   let rawText = '';
   let ocrConfidence = 0;
   let ocrError = null;
@@ -246,7 +267,7 @@ export async function processDocumentFile(file, settings, onProgress, splitPdfPa
         }
       }
     );
-    rawText = res.text;
+    rawText = normalizeInvoiceText(res.text);
     ocrConfidence = res.confidence;
   } catch (err) {
     ocrError = err?.message || 'Image OCR failed';

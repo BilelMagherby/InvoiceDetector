@@ -7,10 +7,12 @@ import {
 import {
   auditAllDocuments,
   computeFinancialAuditOverview,
+  generateAuditMarkdownReport,
+  getArabicStatusLabel,
   validateVatNumberFormat,
 } from '../auditEngine';
 import { classifyDocument } from '../documentClassifier';
-import { normalizeGeminiRecord } from '../geminiExtractor';
+import { normalizeGeminiRecord, resolveMimeType } from '../geminiExtractor';
 import { parseInvoiceText } from '../invoiceParser';
 
 describe('Document Classifier', () => {
@@ -272,5 +274,130 @@ describe('Gemini Record Normalization & Deterministic VAT Rules', () => {
     expect(rec.amountHT).toBeNull();
     expect(rec.vatAmount).toBeNull();
     expect(rec.totalTTC).toBe(56);
+  });
+
+  it('normalizes ISO timestamps, string amounts with currency, and non-standard MIME types', () => {
+    expect(resolveMimeType({ name: 'photo.jpg', type: 'image/jpg' })).toBe('image/jpeg');
+    expect(resolveMimeType({ name: 'scan.pdf', type: '' })).toBe('application/pdf');
+
+    const rec = normalizeGeminiRecord(
+      {
+        documentType: 'Tax Invoice',
+        invoiceNumber: 'INV-900',
+        date: '2026-11-29T14:25:00',
+        time: '',
+        supplierName: 'مؤسسة الخليج',
+        supplierVat: '310 123 456 700 003',
+        amountHT: '100.00 ر.س',
+        vatAmount: '15.00 SAR',
+        totalTTC: '115.00',
+        paymentMethod: 'نقداً',
+        paymentStatus: 'مدفوعة',
+      },
+      { fileName: 'inv.jpg', fileType: 'image/jpeg', fileSize: 1000, fileHash: 'h1' },
+      0.15
+    );
+    expect(rec.date).toBe('2026-11-29');
+    expect(rec.time).toBe('14:25');
+    expect(rec.supplierVat).toBe('310123456700003');
+    expect(rec.amountHT).toBe(100);
+    expect(rec.vatAmount).toBe(15);
+    expect(rec.totalTTC).toBe(115);
+  });
+});
+
+describe('Arabic Presentation Forms, Bidi Marks & Reversed PDF Text Repair', () => {
+  it('parses Arabic Presentation Forms, tatweel, bidi marks, and visual-reversed Arabic', () => {
+    const garbledLikePdf =
+      '\u200Fﺷﺮﻛﺔ ﻧﻮﺭ\n' +
+      'ةروتاف ةيبيرض ةطسبم\n' +
+      'رقم الـــفـــاتـــورة: INV-77\n' +
+      'خيراتلا: 2026-11-15\n' +
+      'الرقم الضريبي: 310123456700003\n' +
+      'يلامجإ لماش ةبيرضلا: 115.00 ر.س';
+    const parsed = parseInvoiceText(garbledLikePdf, 'test.pdf', 95, 0.15);
+    expect(parsed.documentType).toBe('Simplified Tax Invoice');
+    expect(parsed.invoiceNumber).toBe('INV-77');
+    expect(parsed.date).toBe('2026-11-15');
+    expect(parsed.supplierVat).toBe('310123456700003');
+    expect(parsed.totalTTC).toBe(115);
+    expect(parsed.amountHT).toBe(100);
+    expect(parsed.vatAmount).toBe(15);
+  });
+});
+
+describe('Senior Saudi ZATCA Auditor Rules, Approval Duplicates & 3-Section Markdown', () => {
+  it('detects duplicate approval codes on the same date, sorts newest-to-oldest, and renders 3-section Markdown', () => {
+    const docs = [
+      {
+        id: 'old-pos',
+        createdAt: '2026-11-10T10:00:00Z',
+        fileName: 'pos1.pdf',
+        fileHash: 'h_pos1',
+        approvalCode: '445512',
+        date: '2026-11-10',
+        time: '09:00',
+        supplierName: 'Coffee Shop',
+        supplierVat: '',
+        documentType: 'Mada Receipt',
+        amountHT: null,
+        vatAmount: null,
+        totalTTC: 50,
+        paymentMethod: 'مدى (****1025)',
+        paymentStatus: 'مدفوعة',
+      },
+      {
+        id: 'dup-pos',
+        createdAt: '2026-11-10T10:05:00Z',
+        fileName: 'pos1_rescan.pdf',
+        fileHash: 'h_pos1_different_scan',
+        approvalCode: '445512',
+        date: '2026-11-10',
+        time: '09:00',
+        supplierName: 'Coffee Shop',
+        supplierVat: '',
+        documentType: 'Mada Receipt',
+        amountHT: null,
+        vatAmount: null,
+        totalTTC: 50,
+        paymentMethod: 'مدى (****1025)',
+        paymentStatus: 'مدفوعة',
+      },
+      {
+        id: 'new-tax',
+        createdAt: '2026-11-29T12:00:00Z',
+        fileName: 'tax_new.pdf',
+        fileHash: 'h_tax_new',
+        invoiceNumber: 'INV-500',
+        date: '2026-11-29',
+        time: '14:30',
+        dateDiscrepancy: 'اختلاف بين تاريخ الفاتورة 2026-11-29 وتاريخ الطباعة 2026-12-01',
+        supplierName: 'شركة النور',
+        supplierVat: '310123456700003',
+        documentType: 'Tax Invoice',
+        amountHT: 100,
+        vatAmount: 15,
+        totalTTC: 115,
+        paymentMethod: 'نقداً',
+        paymentStatus: 'مدفوعة',
+      },
+    ];
+
+    const audited = auditAllDocuments(docs, DEFAULT_SETTINGS);
+    expect(audited[1].auditStatus).toBe(AUDIT_STATUSES.DUPLICATE);
+    expect(getArabicStatusLabel(audited[0])).toContain('ناقصة - إيصال نقاط بيع فقط');
+    expect(getArabicStatusLabel(audited[2])).toContain('فاتورة ضريبية مكتملة');
+
+    const overview = computeFinancialAuditOverview(audited, DEFAULT_SETTINGS);
+    // Chronological newest-to-oldest
+    expect(overview.uniqueDocs[0].id).toBe('new-tax');
+    expect(overview.uniqueDocs[1].id).toBe('old-pos');
+    expect(overview.finalSummary.completionStatus).toContain('مكتمل جزئياً');
+
+    const md = generateAuditMarkdownReport({ overview, settings: DEFAULT_SETTINGS });
+    expect(md).toContain('## 1. جدول مراجعة الوثائق والفواتير');
+    expect(md).toContain('## 2. قائمة التناقضات والوثائق الناقصة');
+    expect(md).toContain('## 3. ملخص التدقيق');
+    expect(md).toContain('حالة الاكتمال');
   });
 });

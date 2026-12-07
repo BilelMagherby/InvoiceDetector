@@ -7,8 +7,34 @@ export function round2(value) {
 
 export function toNumericOrNull(value) {
   if (value === null || value === undefined || value === '') return null;
-  const cleaned = String(value).replace(/,/g, '').trim();
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? round2(value) : null;
+  }
+  const arabicMap = {
+    '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+    '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+    '٬': ',', '٫': '.',
+  };
+  let cleaned = String(value)
+    .replace(/[٠-٩٬٫]/g, (ch) => arabicMap[ch] ?? ch)
+    .replace(/ر\.س|ريال|SAR|SR|USD|EUR|AED/gi, '')
+    .replace(/[^\d.,-]/g, '')
+    .trim();
   if (!cleaned) return null;
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  } else if (cleaned.includes(',') && !cleaned.includes('.')) {
+    const parts = cleaned.split(',');
+    if (parts[parts.length - 1].length === 2) {
+      cleaned = cleaned.replace(',', '.');
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  }
   const num = Number(cleaned);
   return Number.isFinite(num) ? round2(num) : null;
 }

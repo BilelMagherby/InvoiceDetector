@@ -15,7 +15,7 @@ import {
   EXTRACTION_MODES,
   GEMINI_MODELS,
 } from '../constants/auditConstants';
-import { resolveGeminiApiKey } from '../engine/geminiExtractor';
+import { resolveGeminiApiKey, testGeminiConnection } from '../engine/geminiExtractor';
 import { exportFullBackup, parseBackupFile } from '../exports/backupExport';
 import { useAppStore } from '../store/useAppStore';
 import { ConfirmModal } from './ConfirmModal';
@@ -33,6 +33,8 @@ function SettingsModalForm({
     vatRatePct: Math.round(Number(settings.vatRate ?? 0.15) * 100 * 100) / 100,
   }));
   const [showKey, setShowKey] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
+  const [testResult, setTestResult] = useState(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const backupInputRef = useRef(null);
 
@@ -53,7 +55,7 @@ function SettingsModalForm({
       ocrLanguage: form.ocrLanguage || 'eng+ara',
       extractionMode: form.extractionMode || 'auto',
       geminiApiKey: (form.geminiApiKey || '').trim(),
-      geminiModel: form.geminiModel || 'gemini-2.5-flash',
+      geminiModel: form.geminiModel || 'gemini-3.5-flash-lite',
       language: 'ar',
     });
     onClose();
@@ -146,7 +148,7 @@ function SettingsModalForm({
                   نموذج Gemini
                 </label>
                 <select
-                  value={form.geminiModel || 'gemini-2.5-flash'}
+                  value={form.geminiModel || 'gemini-3.5-flash-lite'}
                   onChange={(e) => setForm({ ...form, geminiModel: e.target.value })}
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[#133b6c] focus:outline-none"
                 >
@@ -163,24 +165,62 @@ function SettingsModalForm({
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 مفتاح Gemini API Key {hasEnvKey && '(أو يقرأ تلقائياً من .env)'}
               </label>
-              <div className="relative flex items-center">
-                <input
-                  type={showKey ? 'text' : 'password'}
-                  dir="ltr"
-                  value={form.geminiApiKey || ''}
-                  onChange={(e) => setForm({ ...form, geminiApiKey: e.target.value })}
-                  placeholder={hasEnvKey ? 'تم ضبط مفتاح في VITE_GEMINI_API_KEY' : 'AIzaSy...'}
-                  className="w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 py-2 text-xs font-mono focus:border-[#133b6c] focus:outline-none"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex items-center flex-1 min-w-[200px]">
+                  <input
+                    type={showKey ? 'text' : 'password'}
+                    dir="ltr"
+                    value={form.geminiApiKey || ''}
+                    onChange={(e) => {
+                      setForm({ ...form, geminiApiKey: e.target.value });
+                      setTestResult(null);
+                    }}
+                    placeholder={hasEnvKey ? 'تم ضبط مفتاح في VITE_GEMINI_API_KEY' : 'AIzaSy...'}
+                    className="w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 py-2 text-xs font-mono focus:border-[#133b6c] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((s) => !s)}
+                    className="absolute left-2.5 text-slate-400 hover:text-slate-700 p-1"
+                    title={showKey ? 'إخفاء المفتاح' : 'إظهار المفتاح'}
+                  >
+                    {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => setShowKey((s) => !s)}
-                  className="absolute left-2.5 text-slate-400 hover:text-slate-700 p-1"
-                  title={showKey ? 'إخفاء المفتاح' : 'إظهار المفتاح'}
+                  disabled={testingKey}
+                  onClick={async () => {
+                    const keyToTest = resolveGeminiApiKey(form);
+                    setTestingKey(true);
+                    setTestResult(null);
+                    try {
+                      await testGeminiConnection(keyToTest, form.geminiModel || 'gemini-3.5-flash-lite');
+                      setTestResult({ ok: true, msg: 'تم الاتصال بـ Gemini بنجاح!' });
+                    } catch (err) {
+                      setTestResult({
+                        ok: false,
+                        msg: err?.message || 'فشل الاتصال بـ Gemini.',
+                      });
+                    } finally {
+                      setTestingKey(false);
+                    }
+                  }}
+                  className="rounded-xl border border-indigo-300 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
                 >
-                  {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  {testingKey ? 'جاري الاختبار...' : 'اختبار الاتصال'}
                 </button>
               </div>
+              {testResult && (
+                <p
+                  className={`mt-1.5 text-xs font-semibold ${
+                    testResult.ok ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {testResult.msg}
+                </p>
+              )}
               <p className="text-[11px] text-slate-500 mt-1">
                 يُحفظ المفتاح محلياً في متصفحك فقط. يقوم Gemini بقراءة البيانات، بينما يتولى محرك
                 JavaScript التحقق الرياضي الصارم من HT وVAT وTTC وكشف التكرار.

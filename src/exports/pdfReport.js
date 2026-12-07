@@ -154,18 +154,18 @@ function buildArabicPdfHtml({ overview, settings }) {
       </div>
 
       <!-- Section 1 -->
-      <h2 class="sec-title">1. السجل الموحد للفواتير والوصولات الفريدة (${summaryCards.uniqueTransactions} عملية فعلية)</h2>
+      <h2 class="sec-title">1. جدول مراجعة الوثائق والفواتير (${summaryCards.uniqueTransactions} عملية فعلية)</h2>
       <table class="audit-table">
         <thead>
           <tr>
             <th style="text-align:center;width:32px;">#</th>
             <th>اسم الملف / المرجع</th>
             <th>التاريخ والوقت</th>
-            <th>المزود (Supplier)</th>
-            <th>الرقم الضريبي (VAT)</th>
-            <th>قبل الضريبة (HT)</th>
-            <th>الضريبة (%${escapeHtml(vatPct)})</th>
-            <th>المجموع (TTC)</th>
+            <th>المزود</th>
+            <th>الرقم الضريبي</th>
+            <th>المبلغ قبل الضريبة (HT)</th>
+            <th>الضريبة (${escapeHtml(vatPct)}% VAT)</th>
+            <th>المجموع الكلي (TTC)</th>
             <th>طريقة الخلاص والحالة</th>
           </tr>
         </thead>
@@ -188,18 +188,21 @@ function buildArabicPdfHtml({ overview, settings }) {
       </div>
 
       <!-- Section 2 -->
-      <h2 class="sec-title">2. قائمة التناقضات والملفات المكررة والوثائق الناقصة (Discrepancies &amp; Missing Documents)</h2>
+      <h2 class="sec-title">2. قائمة التناقضات والوثائق الناقصة (Discrepancies &amp; Missing Documents)</h2>
       ${bulletsHtml}
 
       <!-- Section 3 -->
-      <h2 class="sec-title">3. ملخص التدقيق والاستفسارات المطلوبة (Audit Summary)</h2>
+      <h2 class="sec-title">3. ملخص التدقيق (Audit Summary)</h2>
       <div style="border:1px solid #cbd5e1;background:#f8fafc;border-radius:8px;padding:12px 14px;font-size:11px;line-height:1.75;color:#1e293b;">
         <div>
           <strong style="color:#0f172a;">ملخص الأرقام المعتمدة:</strong>
           إجمالي الوثائق المراجعة <strong>${finalSummary.totalImportedFiles} ملفاً (${finalSummary.uniqueTransactions} عملية فريدة + ${finalSummary.duplicateFilesExcluded} مكررة)</strong>.
-          المجموع الصافي للمصاريف <strong>${escapeHtml(formatNumber(finalSummary.totalNetExpenses))} ${escapeHtml(currency)}</strong>
-          (منها <strong>${escapeHtml(formatNumber(finalSummary.expensesSupportedByTaxInvoices))} ${escapeHtml(currency)}</strong> موثقة بفواتير ضريبية تشمل ضريبة <strong>${escapeHtml(formatNumber(finalSummary.totalVerifiedVAT))} ${escapeHtml(currency)}</strong>،
-          و<strong>${escapeHtml(formatNumber(finalSummary.expensesSupportedOnlyByPosReceipts))} ${escapeHtml(currency)}</strong> بإيصالات نقاط بيع/مدى بدون فواتير).
+          إجمالي المصروفات الكلي (TTC) <strong>${escapeHtml(formatNumber(finalSummary.totalNetExpenses))} ${escapeHtml(currency)}</strong>
+          (منها <strong>${escapeHtml(formatNumber(finalSummary.expensesSupportedByTaxInvoices))} ${escapeHtml(currency)}</strong> موثقة بفواتير ضريبية تشمل ضريبة مؤكدة <strong>${escapeHtml(formatNumber(finalSummary.totalVerifiedVAT))} ${escapeHtml(currency)}</strong>،
+          و<strong>${escapeHtml(formatNumber(finalSummary.expensesSupportedOnlyByPosReceipts))} ${escapeHtml(currency)}</strong> بإيصالات نقاط بيع فقط غير مؤهلة لاسترداد الضريبة).
+        </div>
+        <div style="margin-top:4px;">
+          <strong style="color:#0f172a;">حالة الاكتمال:</strong> ${escapeHtml(finalSummary.completionStatus)}
         </div>
         ${questionsHtml}
       </div>

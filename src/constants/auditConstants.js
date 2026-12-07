@@ -42,8 +42,9 @@ export const PAYMENT_STATUSES = ['مدفوعة', 'غير مدفوعة', 'مدف�
 export const PROJECT_STATUSES = ['Active', 'On Hold', 'Completed', 'Archived'];
 
 export const GEMINI_MODELS = [
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (سريع وموصى به)' },
-  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (للفواتير المعقدة)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (سريع وموصى به)' },
+  { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
+  { id: 'gemini-3.5-pro', label: 'Gemini 3.5 Pro (للفواتير المعقدة)' },
 ];
 
 export const EXTRACTION_MODES = [
@@ -65,7 +66,7 @@ export const DEFAULT_SETTINGS = {
   minTextLengthForPdfNative: 40,
   extractionMode: 'auto',
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-3.5-flash-lite',
 };
 
 export const SETTINGS_STORAGE_KEY = 'smart_invoice_auditor_settings_v2';

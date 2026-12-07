@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   CheckCircle2,
+  Copy,
   Eye,
   FileDown,
   FolderPlus,
@@ -28,6 +29,7 @@ import { AUDIT_STATUSES } from '../constants/auditConstants';
 import { getTeamMemberName, TEAM_MEMBERS } from '../constants/teamConstants';
 import {
   computeFinancialAuditOverview,
+  generateAuditMarkdownReport,
   translateDocTypeAr,
 } from '../engine/auditEngine';
 import { resolveGeminiApiKey } from '../engine/geminiExtractor';
@@ -217,6 +219,11 @@ export function AuditWorkspacePage() {
         if (sortField === 'totalTTC') {
           return ((Number(a.totalTTC) || 0) - (Number(b.totalTTC) || 0)) * dir;
         }
+        if (sortField === 'date') {
+          const aKey = `${a.date || '0000-00-00'} ${a.time || '00:00'}`;
+          const bKey = `${b.date || '0000-00-00'} ${b.time || '00:00'}`;
+          return aKey.localeCompare(bKey) * dir;
+        }
         const as = String(a[sortField] || '');
         const bs = String(b[sortField] || '');
         return as.localeCompare(bs) * dir;
@@ -272,7 +279,8 @@ export function AuditWorkspacePage() {
               prev.map((j) => (j.key === jobKey ? { ...j, stage, progress } : j))
             );
           },
-          splitPdfPages
+          splitPdfPages,
+          (warnMsg) => addToast(warnMsg, 'warning')
         );
         for (const item of extractedItems) {
           await addDocumentWithBlob(
@@ -313,6 +321,20 @@ export function AuditWorkspacePage() {
       settings,
     });
     addToast('تم إنشاء وتنزيل تقرير PDF باللغة العربية.', 'success');
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (scopedDocs.length === 0) {
+      addToast('يرجى استيراد فاتورة أو إيصال واحد على الأقل قبل النسخ.', 'warning');
+      return;
+    }
+    const md = generateAuditMarkdownReport({ overview, settings });
+    try {
+      await navigator.clipboard.writeText(md);
+      addToast('تم نسخ تقرير التدقيق بصيغة Markdown إلى الحافظة.', 'success');
+    } catch {
+      addToast('تعذر النسخ التلقائي للحافظة.', 'warning');
+    }
   };
 
   const periodText =
@@ -409,7 +431,7 @@ export function AuditWorkspacePage() {
               <div className="text-sm font-bold text-slate-900">المدقق الذكي للفواتير</div>
               <div className="text-[11px] text-slate-500">
                 {geminiActive
-                  ? `استخراج ذكي عبر ${settings.geminiModel || 'gemini-2.5-flash'} + تدقيق حسابي آلي`
+                  ? `استخراج ذكي عبر ${settings.geminiModel || 'gemini-3.5-flash-lite'} + تدقيق حسابي آلي`
                   : 'المعالج المحلي (PDF.js + Tesseract OCR) • أضف مفتاح Gemini من الإعدادات'}
               </div>
             </div>
@@ -464,6 +486,15 @@ export function AuditWorkspacePage() {
             >
               <RotateCcw className="h-4 w-4" />
               حذف ملفاتي
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopyMarkdown}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Copy className="h-4 w-4 text-slate-600" />
+              نسخ Markdown
             </button>
 
             <button
@@ -909,8 +940,7 @@ export function AuditWorkspacePage() {
           <div id="invoice-register" className="scroll-mt-24 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-base font-bold text-[#133b6c]">
-                1. السجل الموحد للفواتير والوصولات الفريدة ({summaryCards.uniqueTransactions} عملية
-                فعلية)
+                1. جدول مراجعة الوثائق والفواتير ({summaryCards.uniqueTransactions} عملية فعلية)
               </h2>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -993,18 +1023,18 @@ export function AuditWorkspacePage() {
                         onClick={() => toggleSort('supplierName')}
                         className="inline-flex items-center gap-1"
                       >
-                        المزود (Supplier)
+                        المزود
                         <SortIcon field="supplierName" sortField={sortField} sortDir={sortDir} />
                       </button>
                     </th>
                     <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      الرقم الضريبي (VAT)
+                      الرقم الضريبي
                     </th>
                     <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      قبل الضريبة (HT)
+                      المبلغ قبل الضريبة (HT)
                     </th>
                     <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      الضريبة (%{vatRatePct})
+                      الضريبة ({vatRatePct}% VAT)
                     </th>
                     <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
                       <button
@@ -1012,7 +1042,7 @@ export function AuditWorkspacePage() {
                         onClick={() => toggleSort('totalTTC')}
                         className="inline-flex items-center gap-1"
                       >
-                        المجموع (TTC)
+                        المجموع الكلي (TTC)
                         <SortIcon field="totalTTC" sortField={sortField} sortDir={sortDir} />
                       </button>
                     </th>
@@ -1066,7 +1096,11 @@ export function AuditWorkspacePage() {
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
                               {translateDocTypeAr(doc.documentType)}{' '}
-                              {doc.invoiceNumber ? doc.invoiceNumber : 'بدون رقم'}
+                              {doc.invoiceNumber
+                                ? doc.invoiceNumber
+                                : doc.approvalCode
+                                ? `موافقة ${doc.approvalCode}`
+                                : 'بدون رقم'}
                             </div>
                             <div className="mt-1 text-[10px] text-slate-500">
                               {getTeamMemberName(doc.uploadedBy)} ·{' '}
@@ -1291,10 +1325,10 @@ export function AuditWorkspacePage() {
             )}
           </div>
 
-          {/* Section 2: قائمة التناقضات والملفات المكررة والوثائق الناقصة */}
+          {/* Section 2: قائمة التناقضات والوثائق الناقصة */}
           <div id="discrepancies-section" className="scroll-mt-24 space-y-2.5 pt-2">
             <h2 className="text-base font-bold text-[#133b6c]">
-              2. قائمة التناقضات والملفات المكررة والوثائق الناقصة (Discrepancies & Missing Documents)
+              2. قائمة التناقضات والوثائق الناقصة (Discrepancies & Missing Documents)
             </h2>
 
             {diagnosticBullets.length === 0 ? (
@@ -1314,10 +1348,10 @@ export function AuditWorkspacePage() {
             )}
           </div>
 
-          {/* Section 3: ملخص التدقيق والاستفسارات المطلوبة */}
+          {/* Section 3: ملخص التدقيق */}
           <div id="audit-summary-section" className="scroll-mt-24 space-y-2.5 pt-2">
             <h2 className="text-base font-bold text-[#133b6c]">
-              3. ملخص التدقيق والاستفسارات المطلوبة (Audit Summary)
+              3. ملخص التدقيق (Audit Summary)
             </h2>
 
             <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-2.5 text-xs text-slate-800 leading-relaxed">
@@ -1328,22 +1362,27 @@ export function AuditWorkspacePage() {
                   {finalSummary.totalImportedFiles} ملفاً ({finalSummary.uniqueTransactions} عملية
                   فريدة + {finalSummary.duplicateFilesExcluded} مكررة)
                 </strong>
-                . المجموع الصافي للمصاريف{' '}
+                . إجمالي المصروفات الكلي (TTC){' '}
                 <strong>{formatCurrency(finalSummary.totalNetExpenses, currency)}</strong> (منها{' '}
                 <strong>
                   {formatCurrency(finalSummary.expensesSupportedByTaxInvoices, currency)}
                 </strong>{' '}
-                موثقة بفواتير ضريبية تشمل ضريبة{' '}
+                موثقة بفواتير ضريبية تشمل ضريبة مؤكدة{' '}
                 <strong>{formatCurrency(finalSummary.totalVerifiedVAT, currency)}</strong>، و
                 <strong>
                   {formatCurrency(finalSummary.expensesSupportedOnlyByPosReceipts, currency)}
                 </strong>{' '}
-                بإيصالات نقاط بيع/مدى بدون فواتير ضريبية). حالة المستندات:{' '}
+                بإيصالات نقاط بيع فقط غير مؤهلة لاسترداد الضريبة). حالة المستندات:{' '}
                 <strong>
                   {finalSummary.completeInvoicesCount} مكتملة، {finalSummary.incompleteDocumentsCount}{' '}
                   ناقصة، {finalSummary.needsReviewCount} تحتاج مراجعة
                 </strong>
                 .
+              </p>
+
+              <p>
+                <strong className="text-slate-950">حالة الاكتمال:</strong>{' '}
+                {finalSummary.completionStatus}
               </p>
 
               {finalSummary.confirmationQuestions.length > 0 && (

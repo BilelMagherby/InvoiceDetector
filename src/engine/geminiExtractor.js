@@ -1,6 +1,10 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { DOCUMENT_TYPES } from '../constants/auditConstants';
 import { round2, toNumericOrNull } from '../utils/formatters';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export function resolveGeminiApiKey(settings = {}) {
   const fromSettings = typeof settings.geminiApiKey === 'string' ? settings.geminiApiKey.trim() : '';
@@ -12,6 +16,19 @@ export function resolveGeminiApiKey(settings = {}) {
       ? import.meta.env.VITE_GEMINI_API_KEY.trim()
       : '';
   return fromEnv;
+}
+
+export function resolveMimeType(file) {
+  const rawType = (file?.type || '').toLowerCase().trim();
+  if (rawType === 'image/jpg') return 'image/jpeg';
+  if (rawType === 'image/jpeg' || rawType === 'image/png' || rawType === 'image/webp' || rawType === 'application/pdf') {
+    return rawType;
+  }
+  const name = (file?.name || '').toLowerCase();
+  if (name.endsWith('.pdf')) return 'application/pdf';
+  if (name.endsWith('.png')) return 'image/png';
+  if (name.endsWith('.webp')) return 'image/webp';
+  return 'image/jpeg';
 }
 
 function fileToBase64(file) {
@@ -39,19 +56,47 @@ function cleanPlaceholder(val) {
   return s;
 }
 
-function normalizeIsoDate(raw) {
-  const s = cleanPlaceholder(raw);
-  if (!s) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (dmy) {
-    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+function normalizeDateAndTime(rawDate, rawTime) {
+  const s = cleanPlaceholder(rawDate);
+  let date = '';
+  let time = cleanPlaceholder(rawTime);
+
+  if (s) {
+    // Handle ISO timestamp e.g. 2026-11-29T09:52:00
+    const isoTs = s.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2})/);
+    if (isoTs) {
+      date = isoTs[1];
+      if (!time) time = isoTs[2];
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      date = s;
+    } else {
+      const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+      if (dmy) {
+        date = `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+      } else {
+        const ymd = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+        if (ymd) {
+          date = `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+        } else {
+          date = s;
+        }
+      }
+    }
   }
-  const ymd = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-  if (ymd) {
-    return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+
+  if (time) {
+    const tm = time.match(/(\d{1,2}:\d{2})/);
+    if (tm) time = tm[1].padStart(5, '0');
   }
-  return s;
+
+  return { date, time };
+}
+
+function resolveModelId(model) {
+  if (!model || model === 'gemini-2.5-flash' || model === 'gemini-2.5-pro') {
+    return 'gemini-3.5-flash-lite';
+  }
+  return model;
 }
 
 function normalizeDocType(rawType) {
@@ -59,11 +104,65 @@ function normalizeDocType(rawType) {
   if (DOCUMENT_TYPES.includes(s)) return s;
   const lower = s.toLowerCase();
   if (lower.includes('simplified')) return 'Simplified Tax Invoice';
-  if (lower.includes('tax')) return 'Tax Invoice';
+  if (lower.includes('tax') || lower === 'invoice') return 'Tax Invoice';
   if (lower.includes('mada')) return 'Mada Receipt';
-  if (lower.includes('pos')) return 'POS Receipt';
+  if (lower.includes('pos') || lower.includes('receipt')) return 'POS Receipt';
   if (lower.includes('payment')) return 'Payment Receipt';
   return 'Unknown Document';
+}
+
+function normalizePaymentMethodAr(rawMethod) {
+  const s = cleanPlaceholder(rawMethod);
+  if (!s) return 'غير محدد';
+  const lower = s.toLowerCase();
+  const maskMatch = s.match(/(?:\*{2,4}|x{2,4})\s*(\d{4})/);
+  const mask = maskMatch ? ` (****${maskMatch[1]})` : '';
+  if (lower === 'cash') return 'نقداً';
+  if (lower.includes('mada') && !/[\u0600-\u06FF]/.test(s)) return `مدى${mask}`;
+  if ((lower.includes('bank') || lower.includes('transfer')) && !/[\u0600-\u06FF]/.test(s)) {
+    return 'تحويل بنكي';
+  }
+  if ((lower.includes('credit') || lower.includes('visa') || lower.includes('mastercard')) && !/[\u0600-\u06FF]/.test(s)) {
+    return `بطاقة ائتمان${mask}`;
+  }
+  if ((lower.includes('check') || lower.includes('cheque')) && !/[\u0600-\u06FF]/.test(s)) {
+    return 'شيك';
+  }
+  return s;
+}
+
+function normalizePaymentStatusAr(rawStatus) {
+  const s = cleanPlaceholder(rawStatus);
+  if (!s) return 'غير محدد';
+  const lower = s.toLowerCase();
+  if (lower === 'paid' || lower === 'settled' || lower === 'approved') return 'مدفوعة';
+  if (lower === 'unpaid' || lower === 'due' || lower === 'pending') return 'غير مدفوعة';
+  if (lower === 'partial' || lower === 'partially paid') return 'مدفوعة جزئياً';
+  return s;
+}
+
+function extractResponseText(response) {
+  if (response?.text && typeof response.text === 'string' && response.text.trim()) {
+    return response.text;
+  }
+  const parts = response?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts)) {
+    const joined = parts
+      .filter((p) => typeof p?.text === 'string' && !p?.thought)
+      .map((p) => p.text)
+      .join('');
+    if (joined.trim()) return joined;
+  }
+  return '';
+}
+
+function parseGeminiJson(rawText) {
+  const stripped = String(rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(stripped || '{}');
 }
 
 /**
@@ -72,22 +171,21 @@ function normalizeDocType(rawType) {
  */
 export function normalizeGeminiRecord(
   rawRecord,
-  { fileName, fileType, fileSize, fileHash, model = 'gemini-2.5-flash' },
+  { fileName, fileType, fileSize, fileHash, model = 'gemini-3.5-flash-lite' },
   vatRate = 0.15,
   multiPageIndex = null
 ) {
   const documentType = normalizeDocType(rawRecord?.documentType);
   const invoiceNumber = cleanPlaceholder(rawRecord?.invoiceNumber);
   const approvalCode = cleanPlaceholder(rawRecord?.approvalCode);
-  const date = normalizeIsoDate(rawRecord?.date);
-  const time = cleanPlaceholder(rawRecord?.time);
-  const printDate = normalizeIsoDate(rawRecord?.printDate);
+  const { date, time } = normalizeDateAndTime(rawRecord?.date, rawRecord?.time);
+  const { date: printDate } = normalizeDateAndTime(rawRecord?.printDate, '');
   const supplierName = cleanPlaceholder(rawRecord?.supplierName);
-  const supplierVat = cleanPlaceholder(rawRecord?.supplierVat).replace(/\s+/g, '');
+  const supplierVat = cleanPlaceholder(rawRecord?.supplierVat).replace(/[\s-]+/g, '');
   const customerName = cleanPlaceholder(rawRecord?.customerName);
-  const customerVat = cleanPlaceholder(rawRecord?.customerVat).replace(/\s+/g, '');
-  const paymentMethod = cleanPlaceholder(rawRecord?.paymentMethod) || 'غير محدد';
-  const paymentStatus = cleanPlaceholder(rawRecord?.paymentStatus) || 'غير محدد';
+  const customerVat = cleanPlaceholder(rawRecord?.customerVat).replace(/[\s-]+/g, '');
+  const paymentMethod = normalizePaymentMethodAr(rawRecord?.paymentMethod);
+  const paymentStatus = normalizePaymentStatusAr(rawRecord?.paymentStatus);
 
   let amountHT = toNumericOrNull(rawRecord?.amountHT);
   let vatAmount = toNumericOrNull(rawRecord?.vatAmount);
@@ -102,7 +200,6 @@ export function normalizeGeminiRecord(
 
   let calculationNote = '';
 
-  // Never assume 15% VAT on POS/Mada/Payment receipts without explicit VAT details
   if (isReceiptOnly && (vatAmount === null || vatAmount === 0) && amountHT === null) {
     amountHT = null;
     vatAmount = null;
@@ -122,12 +219,7 @@ export function normalizeGeminiRecord(
     } else if (amountHT !== null && vatAmount !== null && totalTTC === null) {
       totalTTC = round2(amountHT + vatAmount);
       calculationNote = 'Calculated TTC = HT + VAT.';
-    } else if (
-      totalTTC !== null &&
-      amountHT === null &&
-      vatAmount === null &&
-      isTaxDoc
-    ) {
+    } else if (totalTTC !== null && amountHT === null && vatAmount === null && isTaxDoc) {
       amountHT = round2(totalTTC / (1 + vatRate));
       vatAmount = round2(totalTTC - amountHT);
       calculationNote = `Calculated HT and VAT (${(vatRate * 100).toFixed(0)}%) from TTC.`;
@@ -153,6 +245,8 @@ export function normalizeGeminiRecord(
     date,
     time,
     printDate,
+    dateDiscrepancy: cleanPlaceholder(rawRecord?.dateDiscrepancy),
+    hasItemization: Boolean(rawRecord?.hasItemization),
     supplierName,
     supplierVat,
     documentType,
@@ -178,16 +272,26 @@ const RESPONSE_SCHEMA = {
         properties: {
           documentType: {
             type: Type.STRING,
+            enum: [
+              'Tax Invoice',
+              'Simplified Tax Invoice',
+              'POS Receipt',
+              'Mada Receipt',
+              'Payment Receipt',
+              'Unknown Document',
+            ],
             description:
-              'Exactly one of: Tax Invoice, Simplified Tax Invoice, POS Receipt, Mada Receipt, Payment Receipt, Unknown Document',
+              'Complete tax invoice (Tax Invoice / Simplified Tax Invoice) ONLY if it has Supplier VAT ID and VAT breakdown; otherwise POS Receipt / Mada Receipt / Payment Receipt.',
           },
           invoiceNumber: { type: Type.STRING },
-          approvalCode: { type: Type.STRING },
-          date: { type: Type.STRING, description: 'YYYY-MM-DD format if visible, else empty string' },
-          time: { type: Type.STRING, description: 'HH:MM 24h format if visible, else empty string' },
-          printDate: { type: Type.STRING, description: 'YYYY-MM-DD if separate print date is printed' },
-          supplierName: { type: Type.STRING },
-          supplierVat: { type: Type.STRING, description: 'Supplier VAT/Tax ID digits only if visible' },
+          approvalCode: { type: Type.STRING, description: 'POS/Mada approval or auth code if present' },
+          date: { type: Type.STRING, description: 'Transaction date in YYYY-MM-DD format if visible, else empty string' },
+          time: { type: Type.STRING, description: 'Transaction time in HH:MM 24h format if visible, else empty string' },
+          printDate: { type: Type.STRING, description: 'System/footer/print date in YYYY-MM-DD if different or separate from transaction date' },
+          dateDiscrepancy: { type: Type.STRING, description: 'Note in Arabic if transaction date conflicts with footer/system/print date, else empty string' },
+          hasItemization: { type: Type.BOOLEAN, description: 'True if line items are itemized on the document' },
+          supplierName: { type: Type.STRING, description: 'Supplier name including branch/location if visible' },
+          supplierVat: { type: Type.STRING, description: '15-digit ZATCA VAT ID (starting with 3 and ending with 3) ONLY if printed; NEVER invent or guess' },
           customerName: { type: Type.STRING },
           customerVat: { type: Type.STRING },
           amountHT: { type: Type.NUMBER, nullable: true },
@@ -214,6 +318,137 @@ const RESPONSE_SCHEMA = {
   required: ['documents'],
 };
 
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.6-flash'];
+
+function isTransientGeminiError(err) {
+  const msg = String(err?.message || err || '');
+  return (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('high demand')
+  );
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const SENIOR_AUDITOR_SYSTEM_INSTRUCTION = `You are a strict Senior Financial Auditor specialized in Saudi ZATCA e-invoicing (Phase 1 & Phase 2) and retail POS/Mada receipts.
+Your job is to inspect raw PDF/image documents directly (Arabic and/or English) with zero hallucination and extract verifiable accounting evidence into strict JSON:
+- NEVER invent, guess, or fabricate missing VAT numbers, invoice numbers, approval codes, dates, or amounts. Return "" for missing strings and null for missing numbers.
+- Verify ZATCA 15-digit VAT registration numbers (typically starting with 3 and ending with 3).
+- Strictly distinguish between:
+  1. Complete Tax Invoice ("Tax Invoice" or "Simplified Tax Invoice"): Contains Supplier VAT ID, itemized breakdown (or explicit taxable base), and 15% VAT calculation.
+  2. Incomplete / POS Receipt Only ("Mada Receipt", "POS Receipt", "Payment Receipt"): Bank/Mada/POS terminal slip lacking a Supplier VAT ID, itemization, and VAT breakdown. NEVER extrapolate or fabricate 15% VAT on POS/Mada receipts that lack VAT details; return amountHT: null and vatAmount: null.
+- Check transaction date/time against any footer/system/print date and report conflicts in dateDiscrepancy.
+- Include Supplier branch/location in supplierName when visible, and card last 4 digits (e.g., مدى (****1025)) or bank/IBAN details in paymentMethod.`;
+
+async function callGeminiSinglePayload(ai, primaryModel, mimeType, base64Data, prompt) {
+  const modelsToTry = [
+    primaryModel,
+    ...FALLBACK_MODELS.filter((m) => m !== primaryModel),
+  ];
+
+  let lastError = null;
+  for (let i = 0; i < modelsToTry.length; i += 1) {
+    const model = modelsToTry[i];
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    mimeType,
+                    data: base64Data,
+                  },
+                },
+                { text: prompt },
+              ],
+            },
+          ],
+          config: {
+            systemInstruction: SENIOR_AUDITOR_SYSTEM_INSTRUCTION,
+            temperature: 0,
+            responseMimeType: 'application/json',
+            responseSchema: RESPONSE_SCHEMA,
+          },
+        });
+
+        const rawText = extractResponseText(response);
+        if (!rawText) {
+          throw new Error('لم يرسل Gemini أي نص في الاستجابة.');
+        }
+
+        let parsedJson;
+        try {
+          parsedJson = parseGeminiJson(rawText);
+        } catch {
+          throw new Error('تعذر تحليل استجابة Gemini بصيغة JSON.');
+        }
+
+        const items = Array.isArray(parsedJson?.documents)
+          ? parsedJson.documents
+          : [parsedJson];
+        return { items: items.filter(Boolean), usedModel: model };
+      } catch (err) {
+        lastError = err;
+        if (isTransientGeminiError(err)) {
+          if (attempt === 0) {
+            await sleep(700);
+            continue;
+          }
+          // Try next fallback model
+          break;
+        }
+        throw err;
+      }
+    }
+  }
+
+  throw lastError || new Error('تعذر الاتصال بنموذج Gemini.');
+}
+
+function buildExtractorPrompt(multiPageHint) {
+  return `Audit this document as a Senior Saudi ZATCA Financial Auditor and extract every field into JSON.
+
+Extraction Checklist:
+1. Reference: Extract invoiceNumber AND approvalCode (POS/Mada auth/approval code if present).
+2. Date & Time: Extract transaction date (YYYY-MM-DD), time (HH:MM), and printDate (footer/system date if separate). If transaction date conflicts with footer/print date, explain in dateDiscrepancy (in Arabic).
+3. Supplier: Extract full supplierName including branch or city/district if shown, and exact 15-digit ZATCA supplierVat (starting/ending with 3) ONLY if printed.
+4. Amounts: Extract amountHT (before VAT), vatAmount (15% VAT), and totalTTC (gross total). Verify amountHT + vatAmount = totalTTC when all 3 exist. If it is a POS/Mada slip without VAT breakdown or Supplier VAT ID, return amountHT: null and vatAmount: null.
+5. Payment: In Arabic, include Mada card last 4 digits ("مدى (****1025)"), Cash ("نقداً"), Bank Transfer/IBAN ("تحويل بنكي (الراجحي)"), or "غير محدد".
+6. ${multiPageHint}`;
+}
+
+export async function testGeminiConnection(apiKey, model = 'gemini-3.5-flash-lite') {
+  const key = String(apiKey || '').trim();
+  if (!key) throw new Error('يرجى إدخال مفتاح Gemini API أولاً.');
+  const ai = new GoogleGenAI({ apiKey: key });
+  const primary = resolveModelId(model);
+  const candidates = [primary, ...FALLBACK_MODELS.filter((m) => m !== primary)];
+  let lastErr = null;
+  for (const m of candidates) {
+    try {
+      const response = await ai.models.generateContent({
+        model: m,
+        contents: 'Reply with OK',
+      });
+      const text = extractResponseText(response);
+      if (text) return true;
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientGeminiError(err)) throw err;
+    }
+  }
+  throw lastErr || new Error('لم يتم استلام رد من Gemini.');
+}
+
 export async function extractWithGemini(
   file,
   fileHash,
@@ -226,69 +461,80 @@ export async function extractWithGemini(
     throw new Error('مفتاح Gemini API غير مضبوط.');
   }
 
-  const model = settings.geminiModel || 'gemini-2.5-flash';
+  const model = resolveModelId(settings.geminiModel);
   const vatRate = Number(settings.vatRate ?? 0.15);
+  const mimeType = resolveMimeType(file);
+  const ai = new GoogleGenAI({ apiKey });
+
+  // When splitting multi-page PDFs, render each page to JPEG and send individually so no page is missed
+  if (splitPdfPages && mimeType === 'application/pdf') {
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
+    const pageCount = pdf.numPages;
+
+    if (pageCount > 1) {
+      const results = [];
+      for (let p = 1; p <= pageCount; p += 1) {
+        if (typeof onProgress === 'function') {
+          onProgress(
+            `تحليل صفحة ${p} من ${pageCount} عبر ${model}`,
+            Math.round(((p - 0.5) / pageCount) * 90)
+          );
+        }
+        const page = await pdf.getPage(p);
+        const viewport = page.getViewport({ scale: 2.0 });
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        await page.render({ canvasContext: ctx, viewport }).promise;
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+        const pageBase64 = dataUrl.split(',')[1];
+        const { items, usedModel } = await callGeminiSinglePayload(
+          ai,
+          model,
+          'image/jpeg',
+          pageBase64,
+          buildExtractorPrompt('Extract the invoice/receipt shown on this single page.')
+        );
+
+        items.forEach((rec) => {
+          results.push(
+            normalizeGeminiRecord(
+              rec,
+              {
+                fileName: file.name,
+                fileType: mimeType,
+                fileSize: file.size,
+                fileHash,
+                model: usedModel,
+              },
+              vatRate,
+              results.length
+            )
+          );
+        });
+      }
+      if (typeof onProgress === 'function') onProgress('اكتملت المعالجة عبر Gemini', 100);
+      return results;
+    }
+  }
 
   if (typeof onProgress === 'function') onProgress('تجهيز الملف لـ Gemini AI', 20);
   const base64Data = await fileToBase64(file);
-  const mimeType =
-    file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
-
-  const ai = new GoogleGenAI({ apiKey });
 
   if (typeof onProgress === 'function') onProgress(`تحليل المستند عبر ${model}`, 55);
-
-  const prompt = `You are a strict financial & Saudi ZATCA invoice/receipt data extractor.
-Read the attached PDF or image (Arabic and/or English) and extract the exact accounting fields into JSON.
-
-Rules:
-1. NEVER invent or guess missing values. If a field is not present, return "" (for strings) or null (for numbers).
-2. Classify carefully:
-   - "Tax Invoice": formal B2B فاتورة ضريبية.
-   - "Simplified Tax Invoice": فاتورة ضريبية مبسطة / فاتورة مبسطة (even if paid via Mada/POS).
-   - "Mada Receipt": bank/POS card slip (إيصال نقاط بيع / مدى) WITHOUT tax invoice heading or VAT breakdown.
-   - "POS Receipt": retail/cashier POS receipt without VAT breakdown.
-   - "Payment Receipt": bank transfer / payment voucher (سند قبض / إيصال سداد).
-3. Financial numbers:
-   - Extract exact subtotal before VAT (amountHT), VAT amount (vatAmount), and total including VAT (totalTTC) as numbers.
-   - For POS/Mada/Payment receipts that do NOT show a VAT breakdown or supplier VAT number, MUST return amountHT: null and vatAmount: null (do NOT calculate 15% from totalTTC).
-4. Payment method in Arabic: include card last 4 digits if shown (e.g. "مدى (****1025)") or bank name if shown (e.g. "تحويل بنكي (الراجحي)"), or "نقداً", or "غير محدد".
-5. Multi-page PDFs: ${
-    splitPdfPages
-      ? 'This PDF may contain multiple separate invoices/receipts across pages; extract each distinct invoice/receipt as its own object in the "documents" array.'
-      : 'If the PDF is a single invoice/receipt (even across multiple pages), return a single object in "documents". If it clearly bundles separate unrelated invoices on different pages, extract each separately.'
-  }`;
-
-  const response = await ai.models.generateContent({
+  const { items: validItems, usedModel } = await callGeminiSinglePayload(
+    ai,
     model,
-    contents: [
-      {
-        inlineData: {
-          mimeType,
-          data: base64Data,
-        },
-      },
-      { text: prompt },
-    ],
-    config: {
-      temperature: 0,
-      responseMimeType: 'application/json',
-      responseSchema: RESPONSE_SCHEMA,
-    },
-  });
+    mimeType,
+    base64Data,
+    buildExtractorPrompt(
+      'If the PDF is a single invoice/receipt (even across multiple pages), return a single object in "documents". If it clearly bundles separate unrelated invoices on different pages, extract each separately.'
+    )
+  );
 
-  if (typeof onProgress === 'function') onProgress('تدقيق الحسابات وتنسيق النتائج', 90);
-
-  const rawJsonText = response?.text || '{}';
-  let parsedJson;
-  try {
-    parsedJson = JSON.parse(rawJsonText);
-  } catch {
-    throw new Error('تعذر تحليل استجابة Gemini بصيغة JSON.');
-  }
-
-  const items = Array.isArray(parsedJson?.documents) ? parsedJson.documents : [parsedJson];
-  const validItems = items.filter(Boolean);
   if (validItems.length === 0) {
     throw new Error('لم يُرجع Gemini أي مستندات من الملف.');
   }
@@ -298,7 +544,7 @@ Rules:
     fileType: mimeType,
     fileSize: file.size,
     fileHash,
-    model,
+    model: usedModel,
   };
 
   if (typeof onProgress === 'function') onProgress('اكتملت المعالجة عبر Gemini', 100);

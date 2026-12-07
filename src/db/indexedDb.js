@@ -1,29 +1,62 @@
 import { openDB } from 'idb';
 
 const DB_NAME = 'smart_invoice_auditor_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const REQUIRED_STORES = ['projects', 'documents', 'fileBlobs'];
 
 let dbPromise = null;
 
+function ensureStores(db) {
+  if (!db.objectStoreNames.contains('projects')) {
+    const projectStore = db.createObjectStore('projects', { keyPath: 'id' });
+    projectStore.createIndex('createdAt', 'createdAt');
+  }
+  if (!db.objectStoreNames.contains('documents')) {
+    const docStore = db.createObjectStore('documents', { keyPath: 'id' });
+    docStore.createIndex('projectId', 'projectId');
+    docStore.createIndex('fileHash', 'fileHash');
+    docStore.createIndex('auditStatus', 'auditStatus');
+    docStore.createIndex('createdAt', 'createdAt');
+  }
+  if (!db.objectStoreNames.contains('fileBlobs')) {
+    db.createObjectStore('fileBlobs', { keyPath: 'id' });
+  }
+}
+
+async function openSafeDb() {
+  try {
+    return await openDB(DB_NAME, DB_VERSION, {
+      upgrade(db) {
+        ensureStores(db);
+      },
+    });
+  } catch (err) {
+    if (err?.name !== 'VersionError') {
+      throw err;
+    }
+    // Browser already has a higher IndexedDB version (e.g. v2 or v3): open at its current version
+    const existing = await openDB(DB_NAME);
+    const missingStore = REQUIRED_STORES.some(
+      (name) => !existing.objectStoreNames.contains(name)
+    );
+    if (!missingStore) {
+      return existing;
+    }
+    const nextVersion = existing.version + 1;
+    existing.close();
+    return openDB(DB_NAME, nextVersion, {
+      upgrade(db) {
+        ensureStores(db);
+      },
+    });
+  }
+}
+
 export function getDb() {
   if (!dbPromise) {
-    dbPromise = openDB(DB_NAME, DB_VERSION, {
-      upgrade(db) {
-        if (!db.objectStoreNames.contains('projects')) {
-          const projectStore = db.createObjectStore('projects', { keyPath: 'id' });
-          projectStore.createIndex('createdAt', 'createdAt');
-        }
-        if (!db.objectStoreNames.contains('documents')) {
-          const docStore = db.createObjectStore('documents', { keyPath: 'id' });
-          docStore.createIndex('projectId', 'projectId');
-          docStore.createIndex('fileHash', 'fileHash');
-          docStore.createIndex('auditStatus', 'auditStatus');
-          docStore.createIndex('createdAt', 'createdAt');
-        }
-        if (!db.objectStoreNames.contains('fileBlobs')) {
-          db.createObjectStore('fileBlobs', { keyPath: 'id' });
-        }
-      },
+    dbPromise = openSafeDb().catch((err) => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;

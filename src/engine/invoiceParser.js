@@ -20,6 +20,29 @@ export function normalizeDigits(input = '') {
   return String(input).replace(/[٠-٩٬٫]/g, (ch) => ARABIC_DIGITS[ch] ?? ch);
 }
 
+const REVERSED_ARABIC_CUES =
+  /(?:ةروتاف|ةيبيرض|ةطسبم|يلامجإ|يلاملا|ةبيرضلا|عومجملا|خيراتلا|لاصيإ|دوزملا|عفرملا|يبيرضلا|لماش)/;
+
+/**
+ * Normalizes Arabic Presentation Forms (NFKC), strips invisible bidi marks & tatweel,
+ * normalizes Arabic-Indic numerals, and repairs visual-order reversed Arabic PDF text.
+ */
+export function normalizeInvoiceText(raw = '') {
+  let s = String(raw || '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u061C\uFEFF\u0640]/g, '');
+  s = normalizeDigits(s);
+
+  return s
+    .split(/\r?\n/)
+    .map((line) => {
+      if (!REVERSED_ARABIC_CUES.test(line)) return line;
+      // Reverse Arabic character runs when PDF stores Arabic in visual left-to-right order
+      return line.replace(/[\u0600-\u06FF]+/g, (word) => [...word].reverse().join(''));
+    })
+    .join('\n');
+}
+
 function cleanLine(line = '') {
   return line.replace(/\s+/g, ' ').trim();
 }
@@ -291,11 +314,11 @@ function detectPaymentStatus(text, paymentMethod, documentType) {
 
 function extractSupplierName(lines) {
   const skipHeadingRegex =
-    /^(tax\s*invoice|simplified\s*tax\s*invoice|invoice|receipt|pos\s*receipt|mada|payment\s*receipt|فاتورة|فاتورة\s*ضريبية|إيصال|سند|page\s*\d+|date|vat|trn|tin)/i;
+    /^(tax\s*invoice|simplified\s*tax\s*invoice|invoice|receipt|pos\s*receipt|mada|payment\s*receipt|welcome|thank\s*you|c\.?r\.?|p\.?o\.?\s*box|tel|phone|mobile|fax|http|www\.|فاتورة|فاتورة\s*ضريبية|إيصال|سند|أهلا|مرحبا|شكراً|س\.?ت|ص\.?ب|هاتف|جوال|page\s*\d+|date|vat|trn|tin)/i;
 
   for (const line of lines) {
     const m = line.match(
-      /(?:supplier|vendor|merchant|seller|from|company|المورد|البائع|اسم\s*المورد|اسم\s*التاجر)\s*[:：-]?\s*(.+)$/i
+      /(?:supplier|vendor|merchant|seller|from|company|المورد|البائع|اسم\s*المورد|اسم\s*التاجر|اسم\s*الشركة|المزود)\s*[:：-]?\s*(.+)$/i
     );
     if (m && m[1]) {
       const candidate = cleanLine(m[1]).replace(/^(name|is)\s*[:：]?\s*/i, '');
@@ -305,7 +328,20 @@ function extractSupplierName(lines) {
     }
   }
 
-  for (let i = 0; i < Math.min(lines.length, 8); i += 1) {
+  // Prefer lines containing explicit business entity words in top 12 lines
+  for (let i = 0; i < Math.min(lines.length, 12); i += 1) {
+    const line = lines[i];
+    if (
+      /(?:شركة|مؤسسة|مكتبة|مكتبات|مطعم|مقهى|محطة|تموينات|صيدلية|متجر|co\.|corp|llc|est\.|ltd|branch|roastery|trading|services)/i.test(
+        line
+      ) &&
+      !skipHeadingRegex.test(line)
+    ) {
+      return line;
+    }
+  }
+
+  for (let i = 0; i < Math.min(lines.length, 10); i += 1) {
     const line = lines[i];
     if (
       line.length >= 3 &&
@@ -353,16 +389,20 @@ function extractCustomerInfo(lines, normalizedText) {
 
 function extractSupplierVat(normalizedText, customerVat) {
   const explicit = extractFirstRegex(normalizedText, [
-    /(?:supplier\s*vat|seller\s*vat|vendor\s*vat|merchant\s*vat|الرقم\s*الضريبي\s*للمورد)\s*(?:no\.?|number|#|:|：)?\s*[:：#-]?\s*([A-Z0-9]{8,20})/i,
+    /(?:supplier\s*vat|seller\s*vat|vendor\s*vat|merchant\s*vat|الرقم\s*الضريبي\s*للمورد)\s*(?:no\.?|number|#|:|：)?\s*[:：#-]?\s*([A-Z0-9\s-]{8,24})/i,
   ]);
-  if (explicit) return explicit;
+  if (explicit) {
+    const compact = explicit.replace(/[\s-]+/g, '');
+    if (/\d{9,}/.test(compact)) return compact;
+  }
 
   const genericRegex =
-    /(?:vat\s*(?:reg(?:istration)?\.?\s*)?(?:no\.?|number|#|id)?|tax\s*(?:reg(?:istration)?\.?\s*)?(?:no\.?|number|id)|trn|tin|الرقم\s*الضريبي|رقم\s*التسجيل\s*الضريبي)\s*[:：#-]?\s*(\d{9,18})/gi;
+    /(?:vat\s*(?:reg(?:istration)?\.?\s*)?(?:no\.?|number|#|id)?|tax\s*(?:reg(?:istration)?\.?\s*)?(?:no\.?|number|id)|trn|tin|ض\.ق\.م|الرقم\s*الضريبي|رقم\s*التسجيل\s*الضريبي|الرقم\s*الموحد)\s*[:：#-]?\s*([\d\s-]{9,22})/gi;
   let match;
   while ((match = genericRegex.exec(normalizedText)) !== null) {
-    if (match[1] && match[1] !== customerVat) {
-      return match[1];
+    const compact = (match[1] || '').replace(/[\s-]+/g, '');
+    if (compact.length >= 9 && compact !== customerVat) {
+      return compact;
     }
   }
 
@@ -390,7 +430,7 @@ export function parseInvoiceText(
   ocrConfidence = null,
   vatRate = 0.15
 ) {
-  const normalized = normalizeDigits(rawText || '');
+  const normalized = normalizeInvoiceText(rawText || '');
   const lines = normalized
     .split(/\r?\n/)
     .map(cleanLine)
@@ -454,7 +494,7 @@ export function parseInvoiceText(
       [
         [
           /\b(subtotal|sub-total|sub\s*total|total\s*excl\.?\s*vat|total\s*excluding\s*vat|amount\s*excl\.?\s*vat|amount\s*before\s*vat|total\s*before\s*tax|taxable\s*amount|total\s*taxable)\b/i,
-          /(الإجمالي\s*قبل\s*الضريبة|الإجمالي\s*غير\s*شامل\s*الضريبة|المجموع\s*غير\s*شامل\s*الضريبة|المبلغ\s*قبل\s*الضريبة|المبلغ\s*الخاضع\s*للضريبة|المجموع\s*الفرعي|صافي\s*قبل\s*الضريبة)/,
+          /((?:ال)?إجمالي\s*قبل\s*الضريبة|(?:ال)?إجمالي\s*غير\s*شامل\s*الضريبة|(?:ال)?مجموع\s*غير\s*شامل\s*الضريبة|المبلغ\s*قبل\s*الضريبة|المبلغ\s*الخاضع\s*للضريبة|المجموع\s*الفرعي|صافي\s*قبل\s*الضريبة)/,
         ],
         [
           /\b(net\s*amount|net\s*total|ht)\b/i,
@@ -487,11 +527,11 @@ export function parseInvoiceText(
       [
         [
           /\b(grand\s*total|total\s*incl\.?\s*vat|total\s*including\s*vat|total\s*with\s*vat|total\s*amount\s*due|net\s*payable|total\s*ttc)\b/i,
-          /(الإجمالي\s*شامل\s*ضريبة\s*القيمة\s*المضافة|الإجمالي\s*شامل\s*الضريبة|المجموع\s*شامل\s*الضريبة|إجمالي\s*الفاتورة\s*شامل\s*الضريبة|صافي\s*المبلغ\s*المستحق|المجموع\s*الكلي)/,
+          /((?:ال)?إجمالي\s*شامل\s*ضريبة\s*القيمة\s*المضافة|(?:ال)?إجمالي\s*شامل\s*الضريبة|(?:ال)?مجموع\s*شامل\s*الضريبة|إجمالي\s*الفاتورة\s*شامل\s*الضريبة|صافي\s*المبلغ\s*المستحق|المجموع\s*الكلي)/,
         ],
         [
           /\b(total\s*due|amount\s*due|invoice\s*total|total\s*amount|total\s*paid|purchase|sale)\b/i,
-          /(إجمالي\s*الفاتورة|إجمالي\s*المبلغ|المبلغ\s*المستحق|المبلغ\s*المدفوع|مبلغ\s*العملية|قيمة\s*العملية|مبلغ\s*الشراء|إجمالي\s*الشراء|قيمة\s*المشتريات|شراء|المجموع|الإجمالي)/,
+          /(إجمالي\s*الفاتورة|إجمالي\s*المبلغ|المبلغ\s*المستحق|المبلغ\s*المدفوع|مبلغ\s*العملية|قيمة\s*العملية|مبلغ\s*الشراء|إجمالي\s*الشراء|قيمة\s*المشتريات|شراء|المجموع|(?:ال)?إجمالي)/,
         ],
         [
           /\b(amount|total)\b/i,
