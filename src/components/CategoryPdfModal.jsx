@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Download, FileText, Loader2, X } from 'lucide-react';
+import { Download, FileSpreadsheet, FileText, Loader2, X } from 'lucide-react';
+import { buildArchiveFolderPath } from '../constants/archivePolicy';
 import { computeFinancialAuditOverview } from '../engine/auditEngine';
+import { exportArchiveIndexExcel } from '../exports/indexExport';
 import { generateCategoryPdfBlob } from '../exports/pdfReport';
 
 export function CategoryPdfModal({ category, docs, settings, onClose }) {
@@ -55,6 +57,11 @@ export function CategoryPdfModal({ category, docs, settings, onClose }) {
 
   if (!category) return null;
 
+  const folderPath = buildArchiveFolderPath(
+    { ...(docs[0] || {}), archiveCategory: category.id },
+    settings
+  );
+
   const handleDownload = () => {
     if (!pdfUrl) return;
     const a = document.createElement('a');
@@ -73,15 +80,34 @@ export function CategoryPdfModal({ category, docs, settings, onClose }) {
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                تقرير PDF للقسم: {category.label}
+                تقرير أرشيف المجلد: {category.label}
               </h3>
               <p className="text-xs text-slate-500">
-                يحتوي على التواريخ وأسماء الفواتير والمزودين والمبالغ ({docs.length} مستند)
+                {category.description ? `${category.description} • ` : ''}
+                التواريخ، الأسماء القياسية، الضريبة، القيود ({docs.length} مستند) • الحفظ: {category.retentionYears || 6} سنوات
               </p>
+              <div className="mt-0.5 font-mono text-[10px] text-sky-700" dir="ltr">
+                {folderPath}
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                exportArchiveIndexExcel({
+                  documents: docs,
+                  settings,
+                  folderLabel: category.code || category.id,
+                })
+              }
+              disabled={docs.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              فهرس القسم (Excel)
+            </button>
             <button
               type="button"
               onClick={handleDownload}

@@ -23,30 +23,88 @@ function isGarbledPdfText(text = '') {
   return readable < 15;
 }
 
-async function runTesseractOnSource(source, lang = 'eng+ara', onProgress) {
-  let worker = null;
+function enhanceCanvasContrast(canvas) {
   try {
-    worker = await createWorker(lang, 1, {
-      logger: (m) => {
-        if (m.status === 'recognizing text' && typeof onProgress === 'function') {
-          onProgress('جاري قراءة النص محلياً (OCR)', Math.round((m.progress || 0) * 100));
-        }
-      },
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return canvas;
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const data = img.data;
+    // Gentle contrast stretch around luminance midpoint so faint thermal receipts read clearly
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      const contrasted = Math.min(255, Math.max(0, (lum - 140) * 1.45 + 140));
+      data[i] = contrasted;
+      data[i + 1] = contrasted;
+      data[i + 2] = contrasted;
+    }
+    ctx.putImageData(img, 0, 0);
+  } catch {
+    // ignore canvas security/context errors
+  }
+  return canvas;
+}
+
+async function prepareImageSourceForOcr(file) {
+  if (typeof document === 'undefined') return null;
+  try {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = reject;
+        image.src = url;
+      });
+      const scale = img.naturalWidth < 1200 ? 1.5 : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return enhanceCanvasContrast(canvas);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    return null;
+  }
+}
+
+const tesseractWorkerCache = new Map();
+let tesseractQueue = Promise.resolve();
+
+async function getCachedTesseractWorker(lang = 'eng+ara') {
+  if (!tesseractWorkerCache.has(lang)) {
+    const workerPromise = createWorker(lang, 1).catch((err) => {
+      tesseractWorkerCache.delete(lang);
+      throw err;
     });
+    tesseractWorkerCache.set(lang, workerPromise);
+  }
+  return tesseractWorkerCache.get(lang);
+}
+
+async function runTesseractOnSource(source, lang = 'eng+ara', onProgress) {
+  const runJob = async () => {
+    if (typeof onProgress === 'function') {
+      onProgress('جاري قراءة النص محلياً (OCR)', 35);
+    }
+    const worker = await getCachedTesseractWorker(lang);
     const result = await worker.recognize(source);
+    if (typeof onProgress === 'function') {
+      onProgress('جاري قراءة النص محلياً (OCR)', 100);
+    }
     return {
       text: result?.data?.text || '',
       confidence: typeof result?.data?.confidence === 'number' ? result.data?.confidence : 0,
     };
-  } finally {
-    if (worker) {
-      try {
-        await worker.terminate();
-      } catch {
-        // ignore cleanup error
-      }
-    }
-  }
+  };
+
+  const task = tesseractQueue.then(runJob, runJob);
+  tesseractQueue = task.catch(() => {});
+  return task;
 }
 
 async function extractSinglePdfPageText(page, pageNum, totalPages, settings, onProgress) {
@@ -95,13 +153,16 @@ async function extractSinglePdfPageText(page, pageNum, totalPages, settings, onP
     };
   }
 
-  // Fallback to high-DPI canvas + Tesseract OCR for scanned or broken-encoding PDF page
-  const viewport = page.getViewport({ scale: 2.5 });
+  // Fallback to canvas + Tesseract OCR for scanned or broken-encoding PDF page
+  const viewport = page.getViewport({ scale: 2.0 });
   const canvas = document.createElement('canvas');
   canvas.width = viewport.width;
   canvas.height = viewport.height;
   const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
   await page.render({ canvasContext: ctx, viewport }).promise;
+  enhanceCanvasContrast(canvas);
 
   const res = await runTesseractOnSource(
     canvas,
@@ -202,7 +263,7 @@ export async function processDocumentFile(
       let combinedText = '';
       let totalConf = 0;
       let method = 'PDF.js';
-      const maxPages = Math.min(pageCount, 5);
+      const maxPages = Math.min(pageCount, 12);
       for (let p = 1; p <= maxPages; p += 1) {
         const page = await pdf.getPage(p);
         const pageRes = await extractSinglePdfPageText(
@@ -256,10 +317,11 @@ export async function processDocumentFile(
   let rawText = '';
   let ocrConfidence = 0;
   let ocrError = null;
-  const url = URL.createObjectURL(file);
+  const preparedCanvas = await prepareImageSourceForOcr(file);
+  const url = preparedCanvas ? null : URL.createObjectURL(file);
   try {
     const res = await runTesseractOnSource(
-      url,
+      preparedCanvas || url,
       settings.ocrLanguage || 'eng+ara',
       (stage, pct) => {
         if (typeof onProgress === 'function') {
@@ -272,7 +334,7 @@ export async function processDocumentFile(
   } catch (err) {
     ocrError = err?.message || 'Image OCR failed';
   } finally {
-    URL.revokeObjectURL(url);
+    if (url) URL.revokeObjectURL(url);
   }
 
   const parsed = parseInvoiceText(rawText, file.name, ocrConfidence, vatRate);

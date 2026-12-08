@@ -1,12 +1,20 @@
 import { useState } from 'react';
-import { Calculator, CheckCircle2, X } from 'lucide-react';
+import { Calculator, CheckCircle2, Copy, FolderTree, X } from 'lucide-react';
+import {
+  buildArchiveFolderPath,
+  buildStandardArchiveFileName,
+  OFFICIAL_ARCHIVE_FOLDERS,
+} from '../constants/archivePolicy';
 import {
   AUDIT_STATUS_LIST,
+  DEFAULT_SETTINGS,
   DOCUMENT_TYPES,
   PAYMENT_METHODS,
   PAYMENT_STATUSES,
+  RETENTION_OPTIONS,
+  ZATCA_STATUSES,
 } from '../constants/auditConstants';
-import { getTeamMemberName } from '../constants/teamConstants';
+import { COMPANIES } from '../constants/teamConstants';
 import { translateDocTypeAr } from '../engine/auditEngine';
 import { getAccountingPeriod } from '../engine/workspaceData';
 import { round2, toNumericOrNull } from '../utils/formatters';
@@ -14,6 +22,8 @@ import { round2, toNumericOrNull } from '../utils/formatters';
 function InvoiceEditForm({
   doc,
   projects = [],
+  companies = COMPANIES,
+  settings = DEFAULT_SETTINGS,
   vatRate = 0.15,
   onClose,
   onSave,
@@ -21,9 +31,14 @@ function InvoiceEditForm({
   onClearDuplicate,
 }) {
   const [form, setForm] = useState(() => ({
+    fileName: doc.fileName || '',
+    uploadedBy: doc.uploadedBy || '',
     invoiceNumber: doc.invoiceNumber || '',
+    approvalCode: doc.approvalCode || '',
     date: doc.date || '',
     time: doc.time || '',
+    printDate: doc.printDate || '',
+    dateDiscrepancy: doc.dateDiscrepancy || '',
     supplierName: doc.supplierName || '',
     supplierVat: doc.supplierVat || '',
     documentType: doc.documentType || 'Unknown Document',
@@ -34,10 +49,30 @@ function InvoiceEditForm({
     totalTTC: doc.totalTTC ?? '',
     paymentMethod: doc.paymentMethod || 'غير محدد',
     paymentStatus: doc.paymentStatus || 'غير محدد',
+    paymentDate: doc.paymentDate || '',
     auditStatus: doc.auditStatus || 'NEEDS REVIEW',
     projectId: doc.projectId || 'default',
     accountingPeriod: getAccountingPeriod(doc),
+    archiveCategory: doc.archiveCategory || '',
+    journalEntryNumber: doc.journalEntryNumber || '',
+    poNumber: doc.poNumber || '',
+    poMatched: Boolean(doc.poMatched),
+    zatcaStatus: doc.zatcaStatus || 'بانتظار التحقق',
+    zatcaUuid: doc.zatcaUuid || '',
+    description: doc.description || '',
+    originalElectronicStored: doc.originalElectronicStored ?? true,
+    retentionYears: doc.retentionYears || 6,
   }));
+
+  const [copiedName, setCopiedName] = useState(false);
+
+  const previewDoc = {
+    ...doc,
+    ...form,
+    totalTTC: toNumericOrNull(form.totalTTC),
+  };
+  const standardName = buildStandardArchiveFileName(previewDoc, settings);
+  const folderPath = buildArchiveFolderPath(previewDoc, settings);
 
   const handleCalculateFromTTC = () => {
     const ttc = toNumericOrNull(form.totalTTC);
@@ -71,6 +106,7 @@ function InvoiceEditForm({
       amountHT: toNumericOrNull(form.amountHT),
       vatAmount: toNumericOrNull(form.vatAmount),
       totalTTC: toNumericOrNull(form.totalTTC),
+      retentionYears: Number(form.retentionYears) || 6,
       needsManualReview: false,
       manualOverride: statusChangedManually ? true : doc.manualOverride,
       manualVerified: form.auditStatus === 'COMPLETE' ? true : doc.manualVerified,
@@ -127,10 +163,27 @@ function InvoiceEditForm({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">رفع بواسطة</label>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-                {getTeamMemberName(doc.uploadedBy)}
-              </div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">الشركة</label>
+              <select
+                value={form.uploadedBy}
+                onChange={(e) => setForm({ ...form, uploadedBy: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">غير منسوبة</option>
+                {companies.map((company) => (
+                  <option key={company.id} value={company.id}>{company.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">اسم الملف</label>
+              <input
+                type="text"
+                value={form.fileName}
+                onChange={(e) => setForm({ ...form, fileName: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                dir="ltr"
+              />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">نوع المستند</label>
@@ -160,6 +213,19 @@ function InvoiceEditForm({
               />
             </div>
 
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                رمز الموافقة (POS / مدى)
+              </label>
+              <input
+                type="text"
+                value={form.approvalCode}
+                onChange={(e) => setForm({ ...form, approvalCode: e.target.value })}
+                placeholder="اختياري"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono focus:border-[#133b6c] focus:outline-none"
+              />
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">التاريخ</label>
@@ -180,6 +246,27 @@ function InvoiceEditForm({
                   className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-sm focus:border-[#133b6c] focus:outline-none"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">تاريخ الطباعة / النظام</label>
+              <input
+                type="date"
+                value={form.printDate}
+                onChange={(e) => setForm({ ...form, printDate: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-[#133b6c] focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">ملاحظة تباين التواريخ</label>
+              <input
+                type="text"
+                value={form.dateDiscrepancy}
+                onChange={(e) => setForm({ ...form, dateDiscrepancy: e.target.value })}
+                placeholder="اختياري — اتركه فارغاً عند تطابق التاريخ"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-[#133b6c] focus:outline-none"
+              />
             </div>
           </div>
 
@@ -339,6 +426,192 @@ function InvoiceEditForm({
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          {/* Ledger, Archiving & ZATCA Compliance Fields (Sections 3, 4, 5, 6, 7, 10) */}
+          <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#133b6c]">
+              <FolderTree className="h-4 w-4" />
+              سجل المتابعة والأرشفة والتسمية القياسية (ZATCA &amp; القيد المحاسبي)
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  مجلد الأرشيف الرسمي
+                </label>
+                <select
+                  value={form.archiveCategory}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    const folderMeta = OFFICIAL_ARCHIVE_FOLDERS.find((f) => f.id === nextCat);
+                    setForm((prev) => ({
+                      ...prev,
+                      archiveCategory: nextCat,
+                      retentionYears: folderMeta?.retentionYears || prev.retentionYears,
+                    }));
+                  }}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs focus:border-[#133b6c] focus:outline-none"
+                >
+                  <option value="">غير مصنف</option>
+                  {OFFICIAL_ARCHIVE_FOLDERS.map((folder) => (
+                    <option key={folder.id} value={folder.id}>
+                      {folder.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  رقم القيد / السند المحاسبي
+                </label>
+                <input
+                  type="text"
+                  value={form.journalEntryNumber}
+                  onChange={(e) => setForm({ ...form, journalEntryNumber: e.target.value })}
+                  placeholder="مثال: JV-2026-0412"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono focus:border-[#133b6c] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  تاريخ السداد الفعلي
+                </label>
+                <input
+                  type="date"
+                  value={form.paymentDate}
+                  onChange={(e) => setForm({ ...form, paymentDate: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs focus:border-[#133b6c] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  أمر الشراء / محضر الاستلام (للمشتريات)
+                </label>
+                <input
+                  type="text"
+                  value={form.poNumber}
+                  onChange={(e) => setForm({ ...form, poNumber: e.target.value })}
+                  placeholder="مثال: PO-1089"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono focus:border-[#133b6c] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  حالة الفاتورة لدى الهيئة (ZATCA)
+                </label>
+                <select
+                  value={form.zatcaStatus}
+                  onChange={(e) => setForm({ ...form, zatcaStatus: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs focus:border-[#133b6c] focus:outline-none"
+                >
+                  {ZATCA_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  مدة الحفظ النظامية (VAT / الزكاة / الأصول)
+                </label>
+                <select
+                  value={Number(form.retentionYears) || 6}
+                  onChange={(e) => setForm({ ...form, retentionYears: Number(e.target.value) })}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs focus:border-[#133b6c] focus:outline-none"
+                >
+                  {RETENTION_OPTIONS.map((opt) => (
+                    <option key={opt.years} value={opt.years}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  وصف السلعة / الخدمة
+                </label>
+                <input
+                  type="text"
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  placeholder="مثال: قرطاسية مكتبية، وقود، خدمات صيانة..."
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs focus:border-[#133b6c] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  المعرف المرجعي / UUID (اختياري)
+                </label>
+                <input
+                  type="text"
+                  value={form.zatcaUuid}
+                  onChange={(e) => setForm({ ...form, zatcaUuid: e.target.value })}
+                  placeholder="ZATCA UUID أو المرجع الإلكتروني"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono focus:border-[#133b6c] focus:outline-none"
+                />
+              </div>
+
+              <div className="sm:col-span-2 flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-700">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.poMatched}
+                    onChange={(e) => setForm({ ...form, poMatched: e.target.checked })}
+                    className="rounded border-slate-300 text-[#133b6c]"
+                  />
+                  مطابق لأمر الشراء ومحضر الاستلام
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.originalElectronicStored}
+                    onChange={(e) => setForm({ ...form, originalElectronicStored: e.target.checked })}
+                    className="rounded border-slate-300 text-[#133b6c]"
+                  />
+                  تم حفظ الملف الإلكتروني الأصلي
+                </label>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-sky-200 bg-white px-3 py-2 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-600">
+                  اسم الملف القياسي المعتمد (Section 4):
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(standardName);
+                      setCopiedName(true);
+                      setTimeout(() => setCopiedName(false), 1800);
+                    } catch {
+                      // ignore clipboard restrictions
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#133b6c] hover:underline"
+                >
+                  <Copy className="h-3 w-3" />
+                  {copiedName ? 'تم النسخ!' : 'نسخ الاسم'}
+                </button>
+              </div>
+              <div dir="ltr" className="font-mono text-[11px] font-bold text-[#133b6c] break-all">
+                {standardName}
+              </div>
+              <div className="text-[10px] text-slate-500 font-mono break-all" dir="ltr">
+                {folderPath}/{standardName}
+              </div>
             </div>
           </div>
 

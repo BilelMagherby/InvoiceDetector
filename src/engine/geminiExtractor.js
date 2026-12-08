@@ -103,6 +103,8 @@ function normalizeDocType(rawType) {
   const s = cleanPlaceholder(rawType);
   if (DOCUMENT_TYPES.includes(s)) return s;
   const lower = s.toLowerCase();
+  if (lower.includes('credit') || s.includes('دائن')) return 'Credit Note';
+  if (lower.includes('debit') || s.includes('مدين')) return 'Debit Note';
   if (lower.includes('simplified')) return 'Simplified Tax Invoice';
   if (lower.includes('tax') || lower === 'invoice') return 'Tax Invoice';
   if (lower.includes('mada')) return 'Mada Receipt';
@@ -165,6 +167,28 @@ function parseGeminiJson(rawText) {
   return JSON.parse(stripped || '{}');
 }
 
+function renderPdfPageToJpegBase64(page, scale = 1.8) {
+  return (async () => {
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    return canvas.toDataURL('image/jpeg', 0.88).split(',')[1];
+  })();
+}
+
+function withTimeout(promise, ms = 20000) {
+  let timerId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => reject(new Error('503 Gemini request timed out')), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timerId));
+}
+
 /**
  * Applies deterministic JavaScript validation & VAT calculation rules
  * on top of Gemini's structured JSON extraction.
@@ -192,11 +216,21 @@ export function normalizeGeminiRecord(
   let totalTTC = toNumericOrNull(rawRecord?.totalTTC);
 
   const isTaxDoc =
-    documentType === 'Tax Invoice' || documentType === 'Simplified Tax Invoice';
+    documentType === 'Tax Invoice' ||
+    documentType === 'Simplified Tax Invoice' ||
+    documentType === 'Credit Note' ||
+    documentType === 'Debit Note';
   const isReceiptOnly =
     documentType === 'POS Receipt' ||
     documentType === 'Mada Receipt' ||
     documentType === 'Payment Receipt';
+
+  // Store positive magnitudes for adjustment documents so calculation signs stay deterministic
+  if (documentType === 'Credit Note' || documentType === 'Debit Note') {
+    if (amountHT !== null && amountHT < 0) amountHT = Math.abs(amountHT);
+    if (vatAmount !== null && vatAmount < 0) vatAmount = Math.abs(vatAmount);
+    if (totalTTC !== null && totalTTC < 0) totalTTC = Math.abs(totalTTC);
+  }
 
   let calculationNote = '';
 
@@ -204,6 +238,23 @@ export function normalizeGeminiRecord(
     amountHT = null;
     vatAmount = null;
   } else {
+    // Sanity guards against inverted or corrupted HT / VAT / TTC values from OCR/AI
+    if (amountHT !== null && vatAmount !== null && amountHT > 0 && vatAmount > amountHT) {
+      vatAmount = null;
+    }
+    if (amountHT !== null && totalTTC !== null && amountHT > totalTTC + 0.05) {
+      if (vatAmount !== null && Math.abs(vatAmount - round2(amountHT * vatRate)) <= 0.25) {
+        totalTTC = round2(amountHT + vatAmount);
+      } else if (vatAmount !== null && Math.abs(vatAmount - round2(totalTTC * vatRate)) <= 0.25) {
+        const swapped = totalTTC;
+        totalTTC = amountHT;
+        amountHT = swapped;
+        calculationNote = 'Corrected swapped HT and TTC fields automatically.';
+      } else {
+        amountHT = null;
+      }
+    }
+
     if (amountHT !== null && totalTTC !== null && vatAmount === null && !isReceiptOnly) {
       const derivedVat = round2(totalTTC - amountHT);
       if (derivedVat >= 0) {
@@ -230,6 +281,18 @@ export function normalizeGeminiRecord(
     multiPageIndex !== null ? `${fileName} (ص${multiPageIndex + 1})` : fileName;
   const finalHash =
     multiPageIndex !== null ? `${fileHash}_p${multiPageIndex + 1}` : fileHash;
+  const poNumber = cleanPlaceholder(rawRecord?.poNumber);
+  const zatcaUuid = cleanPlaceholder(rawRecord?.zatcaUuid);
+  const description = cleanPlaceholder(rawRecord?.description);
+  const hasZatcaQr = Boolean(rawRecord?.hasZatcaQr);
+  const extractedCurrency = cleanPlaceholder(rawRecord?.currency);
+  const zatcaStatus = isReceiptOnly
+    ? 'لا ينطبق (إيصال / مستند غير ضريبي)'
+    : zatcaUuid
+    ? 'معتمدة (المرحلة الثانية - ربط وتكامل ZATCA)'
+    : hasZatcaQr || supplierVat
+    ? 'متوافقة (المرحلة الأولى - حفظ إلكتروني)'
+    : 'مستند ممسوح ضوئياً (يلزم حفظ الأصل الإلكتروني)';
 
   return {
     fileHash: finalHash,
@@ -247,6 +310,12 @@ export function normalizeGeminiRecord(
     printDate,
     dateDiscrepancy: cleanPlaceholder(rawRecord?.dateDiscrepancy),
     hasItemization: Boolean(rawRecord?.hasItemization),
+    description,
+    poNumber,
+    zatcaUuid,
+    hasZatcaQr,
+    zatcaStatus,
+    extractedCurrency,
     supplierName,
     supplierVat,
     documentType,
@@ -275,13 +344,15 @@ const RESPONSE_SCHEMA = {
             enum: [
               'Tax Invoice',
               'Simplified Tax Invoice',
+              'Credit Note',
+              'Debit Note',
               'POS Receipt',
               'Mada Receipt',
               'Payment Receipt',
               'Unknown Document',
             ],
             description:
-              'Complete tax invoice (Tax Invoice / Simplified Tax Invoice) ONLY if it has Supplier VAT ID and VAT breakdown; otherwise POS Receipt / Mada Receipt / Payment Receipt.',
+              'Complete tax invoice (Tax Invoice / Simplified Tax Invoice / Credit Note / Debit Note) ONLY if it has Supplier VAT ID and VAT breakdown; otherwise POS Receipt / Mada Receipt / Payment Receipt.',
           },
           invoiceNumber: { type: Type.STRING },
           approvalCode: { type: Type.STRING, description: 'POS/Mada approval or auth code if present' },
@@ -294,6 +365,11 @@ const RESPONSE_SCHEMA = {
           supplierVat: { type: Type.STRING, description: '15-digit ZATCA VAT ID (starting with 3 and ending with 3) ONLY if printed; NEVER invent or guess' },
           customerName: { type: Type.STRING },
           customerVat: { type: Type.STRING },
+          poNumber: { type: Type.STRING, description: 'Purchase Order / PO reference number if printed, else empty string' },
+          zatcaUuid: { type: Type.STRING, description: 'ZATCA e-invoice UUID or IRN reference if printed, else empty string' },
+          hasZatcaQr: { type: Type.BOOLEAN, description: 'True if a QR code / ZATCA QR stamp is visible on the invoice' },
+          description: { type: Type.STRING, description: 'Concise Arabic summary of the goods or services listed on the invoice' },
+          currency: { type: Type.STRING, description: 'Currency code printed on invoice e.g. SAR, USD, EUR, AED' },
           amountHT: { type: Type.NUMBER, nullable: true },
           vatAmount: { type: Type.NUMBER, nullable: true },
           totalTTC: { type: Type.NUMBER, nullable: true },
@@ -308,7 +384,7 @@ const RESPONSE_SCHEMA = {
           },
           rawTranscript: {
             type: Type.STRING,
-            description: 'Brief key text lines read from the document for audit reference',
+            description: 'Concise 1-2 line header/total text summary (max 120 chars)',
           },
         },
         required: ['documentType', 'supplierName', 'paymentMethod', 'paymentStatus'],
@@ -318,7 +394,7 @@ const RESPONSE_SCHEMA = {
   required: ['documents'],
 };
 
-const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.6-flash'];
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
 
 function isTransientGeminiError(err) {
   const msg = String(err?.message || err || '');
@@ -346,6 +422,14 @@ Your job is to inspect raw PDF/image documents directly (Arabic and/or English) 
 - Include Supplier branch/location in supplierName when visible, and card last 4 digits (e.g., مدى (****1025)) or bank/IBAN details in paymentMethod.`;
 
 async function callGeminiSinglePayload(ai, primaryModel, mimeType, base64Data, prompt) {
+  return callGeminiPartsPayload(
+    ai,
+    primaryModel,
+    [{ inlineData: { mimeType, data: base64Data } }, { text: prompt }]
+  );
+}
+
+async function callGeminiPartsPayload(ai, primaryModel, parts) {
   const modelsToTry = [
     primaryModel,
     ...FALLBACK_MODELS.filter((m) => m !== primaryModel),
@@ -354,58 +438,55 @@ async function callGeminiSinglePayload(ai, primaryModel, mimeType, base64Data, p
   let lastError = null;
   for (let i = 0; i < modelsToTry.length; i += 1) {
     const model = modelsToTry[i];
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const response = await ai.models.generateContent({
+    try {
+      const config = {
+        systemInstruction: SENIOR_AUDITOR_SYSTEM_INSTRUCTION,
+        temperature: 0,
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+      };
+      // Disable hidden thinking overhead on Flash/Pro reasoning models (flash-lite rejects thinkingConfig)
+      if (!model.includes('lite')) {
+        config.thinkingConfig = { thinkingBudget: 0 };
+      }
+
+      const response = await withTimeout(
+        ai.models.generateContent({
           model,
           contents: [
             {
               role: 'user',
-              parts: [
-                {
-                  inlineData: {
-                    mimeType,
-                    data: base64Data,
-                  },
-                },
-                { text: prompt },
-              ],
+              parts,
             },
           ],
-          config: {
-            systemInstruction: SENIOR_AUDITOR_SYSTEM_INSTRUCTION,
-            temperature: 0,
-            responseMimeType: 'application/json',
-            responseSchema: RESPONSE_SCHEMA,
-          },
-        });
+          config,
+        }),
+        20000
+      );
 
-        const rawText = extractResponseText(response);
-        if (!rawText) {
-          throw new Error('لم يرسل Gemini أي نص في الاستجابة.');
-        }
+      const rawText = extractResponseText(response);
+      if (!rawText) {
+        throw new Error('لم يرسل Gemini أي نص في الاستجابة.');
+      }
 
-        let parsedJson;
-        try {
-          parsedJson = parseGeminiJson(rawText);
-        } catch {
-          throw new Error('تعذر تحليل استجابة Gemini بصيغة JSON.');
-        }
+      let parsedJson;
+      try {
+        parsedJson = parseGeminiJson(rawText);
+      } catch {
+        throw new Error('تعذر تحليل استجابة Gemini بصيغة JSON.');
+      }
 
-        const items = Array.isArray(parsedJson?.documents)
-          ? parsedJson.documents
-          : [parsedJson];
-        return { items: items.filter(Boolean), usedModel: model };
-      } catch (err) {
-        lastError = err;
-        if (isTransientGeminiError(err)) {
-          if (attempt === 0) {
-            await sleep(700);
-            continue;
-          }
-          // Try next fallback model
-          break;
-        }
+      const items = Array.isArray(parsedJson?.documents)
+        ? parsedJson.documents
+        : [parsedJson];
+      return { items: items.filter(Boolean), usedModel: model };
+    } catch (err) {
+      lastError = err;
+      if (isTransientGeminiError(err) && i < modelsToTry.length - 1) {
+        await sleep(250);
+        continue;
+      }
+      if (!isTransientGeminiError(err)) {
         throw err;
       }
     }
@@ -415,15 +496,17 @@ async function callGeminiSinglePayload(ai, primaryModel, mimeType, base64Data, p
 }
 
 function buildExtractorPrompt(multiPageHint) {
-  return `Audit this document as a Senior Saudi ZATCA Financial Auditor and extract every field into JSON.
+  return `Audit this document as a strict Senior Saudi ZATCA Financial Auditor and extract every field into JSON with 100% numeric precision.
 
 Extraction Checklist:
-1. Reference: Extract invoiceNumber AND approvalCode (POS/Mada auth/approval code if present).
-2. Date & Time: Extract transaction date (YYYY-MM-DD), time (HH:MM), and printDate (footer/system date if separate). If transaction date conflicts with footer/print date, explain in dateDiscrepancy (in Arabic).
-3. Supplier: Extract full supplierName including branch or city/district if shown, and exact 15-digit ZATCA supplierVat (starting/ending with 3) ONLY if printed.
-4. Amounts: Extract amountHT (before VAT), vatAmount (15% VAT), and totalTTC (gross total). Verify amountHT + vatAmount = totalTTC when all 3 exist. If it is a POS/Mada slip without VAT breakdown or Supplier VAT ID, return amountHT: null and vatAmount: null.
-5. Payment: In Arabic, include Mada card last 4 digits ("مدى (****1025)"), Cash ("نقداً"), Bank Transfer/IBAN ("تحويل بنكي (الراجحي)"), or "غير محدد".
-6. ${multiPageHint}`;
+1. Classification: Classify strictly as Tax Invoice, Simplified Tax Invoice, Credit Note (إشعار دائن), Debit Note (إشعار مدين), Mada Receipt, POS Receipt, Payment Receipt, or Unknown Document.
+2. Reference: Extract exact invoiceNumber AND approvalCode (POS/Mada auth/approval code if present). Never treat terminal ID (TID/MID) or VAT ID as invoice number.
+3. Date & Time: Convert Arabic-Indic or English numerals to standard YYYY-MM-DD and HH:MM (24h). Extract printDate if a separate footer/system date appears, and report conflicts in dateDiscrepancy (in Arabic).
+4. Supplier: Extract full supplierName including branch or city/district if shown, and exact 15-digit ZATCA supplierVat (starting/ending with 3) ONLY if printed (do NOT pick CR/سجل تجاري numbers).
+5. Reference & Content Details: Extract poNumber (Purchase Order / أمر الشراء), zatcaUuid (UUID/IRN), hasZatcaQr (true if a ZATCA QR stamp is present), currency, and a brief Arabic description of goods/services purchased.
+6. Amounts: Convert all numbers to Western decimals (0-9). Extract grand-total summary amountHT (before VAT), vatAmount (VAT), and totalTTC (gross total inclusive of VAT), ignoring line-item unit prices, quantities, or loyalty balances. Verify amountHT + vatAmount = totalTTC when all 3 exist. If it is a POS/Mada slip without VAT breakdown or Supplier VAT ID, return amountHT: null and vatAmount: null.
+7. Payment: In Arabic, include Mada card last 4 digits ("مدى (****1025)"), Apple Pay, Cash ("نقداً"), Bank Transfer/IBAN ("تحويل بنكي (الراجحي)"), or "غير محدد".
+8. ${multiPageHint}`;
 }
 
 export async function testGeminiConnection(apiKey, model = 'gemini-3.5-flash-lite') {
@@ -449,6 +532,82 @@ export async function testGeminiConnection(apiKey, model = 'gemini-3.5-flash-lit
   throw lastErr || new Error('لم يتم استلام رد من Gemini.');
 }
 
+async function extractPdfViaRenderedPages(
+  ai,
+  file,
+  fileHash,
+  model,
+  vatRate,
+  onProgress,
+  splitPages = true
+) {
+  const arrayBuffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
+  const pageCount = pdf.numPages;
+  const maxPages = Math.min(pageCount, 12);
+  const results = [];
+
+  if (!splitPages) {
+    const combinedMax = Math.min(pageCount, 8);
+    const parts = [];
+    for (let p = 1; p <= combinedMax; p += 1) {
+      const page = await pdf.getPage(p);
+      const pageBase64 = await renderPdfPageToJpegBase64(page, 1.8);
+      parts.push({ inlineData: { mimeType: 'image/jpeg', data: pageBase64 } });
+    }
+    parts.push({
+      text: buildExtractorPrompt(
+        'These page images belong to the uploaded PDF. Combine pages that belong to the same invoice into one record; if separate unrelated invoices appear on different pages, extract each separately.'
+      ),
+    });
+    const { items, usedModel } = await callGeminiPartsPayload(ai, model, parts);
+    return items.map((rec, idx) =>
+      normalizeGeminiRecord(
+        rec,
+        { fileName: file.name, fileType: 'application/pdf', fileSize: file.size, fileHash, model: `${usedModel}-Vision` },
+        vatRate,
+        items.length > 1 ? idx : null
+      )
+    );
+  }
+
+  for (let p = 1; p <= maxPages; p += 1) {
+    if (typeof onProgress === 'function') {
+      onProgress(
+        `تحليل بصري لصفحة ${p} من ${maxPages} عبر ${model}`,
+        Math.round(((p - 0.5) / maxPages) * 90)
+      );
+    }
+    const page = await pdf.getPage(p);
+    const pageBase64 = await renderPdfPageToJpegBase64(page, 1.8);
+    const { items, usedModel } = await callGeminiSinglePayload(
+      ai,
+      model,
+      'image/jpeg',
+      pageBase64,
+      buildExtractorPrompt('Extract the invoice/receipt shown on this single page.')
+    );
+
+    items.forEach((rec) => {
+      results.push(
+        normalizeGeminiRecord(
+          rec,
+          {
+            fileName: file.name,
+            fileType: 'application/pdf',
+            fileSize: file.size,
+            fileHash,
+            model: usedModel,
+          },
+          vatRate,
+          pageCount > 1 ? results.length : null
+        )
+      );
+    });
+  }
+  return results;
+}
+
 export async function extractWithGemini(
   file,
   fileHash,
@@ -470,52 +629,16 @@ export async function extractWithGemini(
   if (splitPdfPages && mimeType === 'application/pdf') {
     const arrayBuffer = await file.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
-    const pageCount = pdf.numPages;
-
-    if (pageCount > 1) {
-      const results = [];
-      for (let p = 1; p <= pageCount; p += 1) {
-        if (typeof onProgress === 'function') {
-          onProgress(
-            `تحليل صفحة ${p} من ${pageCount} عبر ${model}`,
-            Math.round(((p - 0.5) / pageCount) * 90)
-          );
-        }
-        const page = await pdf.getPage(p);
-        const viewport = page.getViewport({ scale: 2.0 });
-        const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const ctx = canvas.getContext('2d');
-        await page.render({ canvasContext: ctx, viewport }).promise;
-
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-        const pageBase64 = dataUrl.split(',')[1];
-        const { items, usedModel } = await callGeminiSinglePayload(
-          ai,
-          model,
-          'image/jpeg',
-          pageBase64,
-          buildExtractorPrompt('Extract the invoice/receipt shown on this single page.')
-        );
-
-        items.forEach((rec) => {
-          results.push(
-            normalizeGeminiRecord(
-              rec,
-              {
-                fileName: file.name,
-                fileType: mimeType,
-                fileSize: file.size,
-                fileHash,
-                model: usedModel,
-              },
-              vatRate,
-              results.length
-            )
-          );
-        });
-      }
+    if (pdf.numPages > 1) {
+      const results = await extractPdfViaRenderedPages(
+        ai,
+        file,
+        fileHash,
+        model,
+        vatRate,
+        onProgress,
+        true
+      );
       if (typeof onProgress === 'function') onProgress('اكتملت المعالجة عبر Gemini', 100);
       return results;
     }
@@ -524,19 +647,29 @@ export async function extractWithGemini(
   if (typeof onProgress === 'function') onProgress('تجهيز الملف لـ Gemini AI', 20);
   const base64Data = await fileToBase64(file);
 
-  if (typeof onProgress === 'function') onProgress(`تحليل المستند عبر ${model}`, 55);
-  const { items: validItems, usedModel } = await callGeminiSinglePayload(
-    ai,
-    model,
-    mimeType,
-    base64Data,
-    buildExtractorPrompt(
-      'If the PDF is a single invoice/receipt (even across multiple pages), return a single object in "documents". If it clearly bundles separate unrelated invoices on different pages, extract each separately.'
-    )
-  );
+  let validItems = [];
+  let usedModel = model;
+  let rawPdfFailed = false;
 
-  if (validItems.length === 0) {
-    throw new Error('لم يُرجع Gemini أي مستندات من الملف.');
+  if (typeof onProgress === 'function') onProgress(`تحليل المستند عبر ${model}`, 55);
+  try {
+    const res = await callGeminiSinglePayload(
+      ai,
+      model,
+      mimeType,
+      base64Data,
+      buildExtractorPrompt(
+        'If the PDF is a single invoice/receipt (even across multiple pages), return a single object in "documents". If it clearly bundles separate unrelated invoices on different pages, extract each separately.'
+      )
+    );
+    validItems = res.items;
+    usedModel = res.usedModel;
+  } catch (err) {
+    if (mimeType === 'application/pdf') {
+      rawPdfFailed = true;
+    } else {
+      throw err;
+    }
   }
 
   const baseMeta = {
@@ -547,14 +680,36 @@ export async function extractWithGemini(
     model: usedModel,
   };
 
-  if (typeof onProgress === 'function') onProgress('اكتملت المعالجة عبر Gemini', 100);
-
-  return validItems.map((rec, idx) =>
-    normalizeGeminiRecord(
-      rec,
-      baseMeta,
-      vatRate,
-      validItems.length > 1 ? idx : null
-    )
+  let normalized = validItems.map((rec, idx) =>
+    normalizeGeminiRecord(rec, baseMeta, vatRate, validItems.length > 1 ? idx : null)
   );
+
+  // Automatic Visual Fallback for malformed/font-broken/scanned PDFs that raw PDF payload couldn't read
+  if (
+    mimeType === 'application/pdf' &&
+    (rawPdfFailed || normalized.length === 0 || normalized.every((r) => r.needsManualReview))
+  ) {
+    if (typeof onProgress === 'function') {
+      onProgress('التحويل التلقائي للتحليل البصري عالي الدقة (PDF -> Image)', 68);
+    }
+    const visualResults = await extractPdfViaRenderedPages(
+      ai,
+      file,
+      fileHash,
+      model,
+      vatRate,
+      onProgress,
+      false
+    );
+    if (visualResults.length > 0 && visualResults.some((r) => !r.needsManualReview || r.totalTTC !== null)) {
+      normalized = visualResults;
+    }
+  }
+
+  if (normalized.length === 0) {
+    throw new Error('لم يُرجع Gemini أي مستندات من الملف.');
+  }
+
+  if (typeof onProgress === 'function') onProgress('اكتملت المعالجة عبر Gemini', 100);
+  return normalized;
 }

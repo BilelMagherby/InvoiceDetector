@@ -1,4 +1,10 @@
 import { jsPDF } from 'jspdf';
+import {
+  buildArchiveFolderPath,
+  buildStandardArchiveFileName,
+  getDocumentRetention,
+} from '../constants/archivePolicy';
+import { DEFAULT_ESTABLISHMENT_VAT } from '../constants/auditConstants';
 import { getArabicStatusLabel, translateDocTypeAr } from '../engine/auditEngine';
 import { formatDateDdMmYyyy, formatField, formatNumber } from '../utils/formatters';
 
@@ -30,6 +36,8 @@ function buildArabicPdfHtml({ overview, settings, reportTitle = 'تقرير ال
     .map((doc, idx) => {
       const bg = idx % 2 === 0 ? '#ffffff' : '#f4f6f9';
       const statusLabel = getArabicStatusLabel(doc);
+      const retention = getDocumentRetention(doc);
+      const stdFileName = buildStandardArchiveFileName(doc, settings);
       const statusColor =
         doc.auditStatus === 'INCOMPLETE'
           ? '#9a3412'
@@ -42,7 +50,12 @@ function buildArabicPdfHtml({ overview, settings, reportTitle = 'تقرير ال
           <td style="text-align:center;font-weight:600;color:#334155;">${idx + 1}</td>
           <td>
             <div style="font-weight:700;color:#0f172a;direction:ltr;text-align:right;">${escapeHtml(doc.fileName)}</div>
-            <div style="font-size:10px;color:#64748b;margin-top:2px;">${escapeHtml(translateDocTypeAr(doc.documentType))} ${escapeHtml(doc.invoiceNumber || 'بدون رقم')}</div>
+            <div style="font-size:9.5px;color:#0369a1;margin-top:2px;font-family:monospace;direction:ltr;text-align:right;">${escapeHtml(stdFileName)}</div>
+            <div style="font-size:10px;color:#64748b;margin-top:2px;">
+              ${escapeHtml(translateDocTypeAr(doc.documentType))} ${escapeHtml(doc.invoiceNumber || 'بدون رقم')}
+              ${doc.journalEntryNumber ? ` · قيد: ${escapeHtml(doc.journalEntryNumber)}` : ''}
+              · حفظ ${retention.years} سنوات (حتى ${retention.untilYear})
+            </div>
           </td>
           <td style="white-space:nowrap;font-family:monospace;">
             ${
@@ -55,6 +68,7 @@ function buildArabicPdfHtml({ overview, settings, reportTitle = 'تقرير ال
           </td>
           <td>${escapeHtml(formatField(doc.supplierName, 'غير محدد'))}</td>
           <td style="font-family:monospace;white-space:nowrap;">${escapeHtml(formatField(doc.supplierVat, 'غير مذكور'))}</td>
+          <td style="font-family:monospace;white-space:nowrap;font-weight:600;color:#133b6c;">${DEFAULT_ESTABLISHMENT_VAT}</td>
           <td style="white-space:nowrap;font-family:monospace;">${
             doc.amountHT !== null && doc.amountHT !== undefined
               ? `${escapeHtml(formatNumber(doc.amountHT))} ${escapeHtml(currency)}`
@@ -164,6 +178,7 @@ function buildArabicPdfHtml({ overview, settings, reportTitle = 'تقرير ال
             <th>التاريخ والوقت</th>
             <th>المزود</th>
             <th>الرقم الضريبي</th>
+            <th>الرقم الضريبي للمؤسسة</th>
             <th>المبلغ قبل الضريبة (HT)</th>
             <th>الضريبة (${escapeHtml(vatPct)}% VAT)</th>
             <th>المجموع الكلي (TTC)</th>
@@ -175,7 +190,7 @@ function buildArabicPdfHtml({ overview, settings, reportTitle = 'تقرير ال
         </tbody>
         <tfoot>
           <tr>
-            <td colspan="5">المجموع الصافي للمصاريف الفعلية (${summaryCards.uniqueTransactions} عملية فريدة بعد استبعاد التكرار)</td>
+            <td colspan="6">المجموع الصافي للمصاريف الفعلية (${summaryCards.uniqueTransactions} عملية فريدة بعد استبعاد التكرار)</td>
             <td style="font-family:monospace;white-space:nowrap;">${escapeHtml(formatNumber(summaryCards.totalAmountBeforeVatHT))} ${escapeHtml(currency)}*</td>
             <td style="font-family:monospace;white-space:nowrap;">${escapeHtml(formatNumber(summaryCards.totalVAT))} ${escapeHtml(currency)}*</td>
             <td style="font-family:monospace;white-space:nowrap;">${escapeHtml(formatNumber(summaryCards.totalExpensesTTC))} ${escapeHtml(currency)}</td>
@@ -274,11 +289,13 @@ export async function exportFinancialAuditPdf({ overview, settings }) {
 }
 
 export async function generateCategoryPdfBlob({ categoryId, categoryLabel, overview, settings }) {
+  const sampleDoc = overview?.uniqueDocs?.[0] || { archiveCategory: categoryId };
+  const folderPath = buildArchiveFolderPath({ ...sampleDoc, archiveCategory: categoryId }, settings);
   const html = buildArabicPdfHtml({
     overview,
     settings,
-    reportTitle: `تقرير قسم الأرشيف: ${categoryLabel}`,
-    categoryLabel,
+    reportTitle: `تقرير أرشيف المجلد: ${categoryLabel}`,
+    categoryLabel: `${categoryLabel} (${folderPath})`,
   });
   const pdf = await renderHtmlToJsPdf(html);
   const blob = pdf.output('blob');

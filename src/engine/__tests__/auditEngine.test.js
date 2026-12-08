@@ -396,8 +396,255 @@ describe('Senior Saudi ZATCA Auditor Rules, Approval Duplicates & 3-Section Mark
 
     const md = generateAuditMarkdownReport({ overview, settings: DEFAULT_SETTINGS });
     expect(md).toContain('## 1. جدول مراجعة الوثائق والفواتير');
+    expect(md).toContain('الرقم الضريبي للمؤسسة');
+    expect(md).toContain('300989839700003');
     expect(md).toContain('## 2. قائمة التناقضات والوثائق الناقصة');
     expect(md).toContain('## 3. ملخص التدقيق');
     expect(md).toContain('حالة الاكتمال');
+  });
+
+  it('distinguishes two distinct same-day transactions from the same supplier/amount by invoice number or time', () => {
+    const docs = [
+      {
+        id: 'coffee-am',
+        createdAt: '2026-12-01T08:30:00Z',
+        fileName: 'coffee_1.pdf',
+        fileHash: 'h_c1',
+        invoiceNumber: 'INV-1001',
+        date: '2026-12-01',
+        time: '08:30',
+        supplierName: 'Blunt Roastery',
+        supplierVat: '310217893900003',
+        documentType: 'Simplified Tax Invoice',
+        amountHT: 22.61,
+        vatAmount: 3.39,
+        totalTTC: 26.0,
+        paymentMethod: 'مدى',
+      },
+      {
+        id: 'coffee-pm',
+        createdAt: '2026-12-01T17:15:00Z',
+        fileName: 'coffee_2.pdf',
+        fileHash: 'h_c2',
+        invoiceNumber: 'INV-1048',
+        date: '2026-12-01',
+        time: '17:15',
+        supplierName: 'Blunt Roastery',
+        supplierVat: '310217893900003',
+        documentType: 'Simplified Tax Invoice',
+        amountHT: 22.61,
+        vatAmount: 3.39,
+        totalTTC: 26.0,
+        paymentMethod: 'مدى',
+      },
+    ];
+
+    const audited = auditAllDocuments(docs, DEFAULT_SETTINGS);
+    expect(audited[0].auditStatus).toBe(AUDIT_STATUSES.COMPLETE);
+    expect(audited[1].auditStatus).toBe(AUDIT_STATUSES.COMPLETE);
+  });
+
+  it('subtracts Credit Notes cleanly with halala precision and fixes inverted HT/TTC in Gemini output', () => {
+    const inv = normalizeGeminiRecord(
+      {
+        documentType: 'Tax Invoice',
+        invoiceNumber: 'INV-10',
+        date: '2026-12-05',
+        supplierName: 'شركة ABC',
+        supplierVat: '310123456700003',
+        amountHT: 1150, // accidentally swapped with TTC
+        vatAmount: 150,
+        totalTTC: 1000,
+        paymentMethod: 'تحويل بنكي',
+      },
+      { fileName: 'inv10.pdf', fileType: 'application/pdf', fileSize: 100, fileHash: 'h10' },
+      0.15
+    );
+    expect(inv.amountHT).toBe(1000);
+    expect(inv.totalTTC).toBe(1150);
+
+    const cn = normalizeGeminiRecord(
+      {
+        documentType: 'Credit Note',
+        invoiceNumber: 'CN-012',
+        date: '2026-12-06',
+        supplierName: 'شركة ABC',
+        supplierVat: '310123456700003',
+        amountHT: -200,
+        vatAmount: -30,
+        totalTTC: -230,
+        paymentMethod: 'تحويل بنكي',
+      },
+      { fileName: 'cn12.pdf', fileType: 'application/pdf', fileSize: 100, fileHash: 'hcn12' },
+      0.15
+    );
+    expect(cn.totalTTC).toBe(230);
+
+    const audited = auditAllDocuments(
+      [
+        { id: 'i1', createdAt: '2026-12-05T10:00:00Z', ...inv },
+        { id: 'c1', createdAt: '2026-12-06T10:00:00Z', ...cn },
+      ],
+      DEFAULT_SETTINGS
+    );
+    const overview = computeFinancialAuditOverview(audited, DEFAULT_SETTINGS);
+    expect(overview.summaryCards.totalAmountBeforeVatHT).toBe(800);
+    expect(overview.summaryCards.totalVAT).toBe(120);
+    expect(overview.summaryCards.totalExpensesTTC).toBe(920);
+    expect(overview.summaryCards.creditNotesCount).toBe(1);
+    expect(overview.summaryCards.creditNotesTotalTTC).toBe(230);
+  });
+
+  it('ignores POS terminal metadata (TID/MID/BATCH) during amount parsing and detects Apple Pay', () => {
+    const posText = `
+      Coffee Point
+      TID: 89412031
+      BATCH: 000412
+      TRACE: 000918
+      APPLE PAY ****4410
+      Purchase: 34.50 SAR
+    `;
+    const parsed = parseInvoiceText(posText, 'pos.jpg', 92, 0.15);
+    expect(parsed.totalTTC).toBe(34.5);
+    expect(parsed.paymentMethod).toBe('Apple Pay (مدى) (****4410)');
+  });
+
+  it('extracts Arabic م/ص times, PO numbers, UUID, item description, next-line invoice # and 0% VAT', () => {
+    const richInvoice = `
+      شركة الخليج للتوريدات
+      فاتورة ضريبية
+      رقم الفاتورة:
+      INV-2026-889
+      PO No: PO-4410
+      UUID: 8f14e45f-eaab-4c11-91d2-1234567890ab
+      التاريخ: 2026-12-07 04:15 م
+      الرقم الضريبي: 310123456700003
+      صيانة أجهزة التبريد المركزية   500.00   0.00   500.00
+      ضريبة 0% (معفاة)
+      الإجمالي شامل الضريبة: 500.00 ر.س
+    `;
+    const parsed = parseInvoiceText(richInvoice, 'gulf.pdf', 96, 0.15);
+    expect(parsed.invoiceNumber).toBe('INV-2026-889');
+    expect(parsed.poNumber).toBe('PO-4410');
+    expect(parsed.zatcaUuid).toBe('8f14e45f-eaab-4c11-91d2-1234567890ab');
+    expect(parsed.time).toBe('16:15');
+    expect(parsed.amountHT).toBe(500);
+    expect(parsed.vatAmount).toBe(0);
+    expect(parsed.totalTTC).toBe(500);
+    expect(parsed.zatcaStatus).toContain('المرحلة الثانية');
+    expect(parsed.description).toContain('صيانة أجهزة التبريد المركزية');
+
+    expect(resolveMimeType({ name: 'whatsapp.webp', type: 'image/webp' })).toBe('image/webp');
+    const gRec = normalizeGeminiRecord(
+      {
+        documentType: 'Tax Invoice',
+        invoiceNumber: 'INV-901',
+        supplierName: 'شركة التقنية',
+        supplierVat: '310123456700003',
+        poNumber: 'PO-77',
+        zatcaUuid: 'abc-123-uuid',
+        hasZatcaQr: true,
+        description: 'اشتراكات برمجيات سحابية',
+        totalTTC: 1150,
+      },
+      { fileName: 'tech.webp', fileType: 'image/webp', fileSize: 200, fileHash: 'hw' },
+      0.15
+    );
+    expect(gRec.poNumber).toBe('PO-77');
+    expect(gRec.zatcaUuid).toBe('abc-123-uuid');
+    expect(gRec.description).toBe('اشتراكات برمجيات سحابية');
+    expect(gRec.zatcaStatus).toContain('المرحلة الثانية');
+    expect(gRec.amountHT).toBe(1000);
+    expect(gRec.vatAmount).toBe(150);
+  });
+
+  it('isolates duplicate detection across different companies even with identical file hashes or invoice numbers', () => {
+    const docs = auditAllDocuments(
+      [
+        {
+          id: 'c1-doc',
+          createdAt: '2026-04-01T10:00:00Z',
+          uploadedBy: 'natheel-khaleej',
+          projectId: 'default-general',
+          accountingPeriod: '2026-04',
+          fileName: 'inv-500.pdf',
+          fileHash: 'same-sha256',
+          documentType: 'Tax Invoice',
+          invoiceNumber: 'INV-500',
+          supplierName: 'المورد الأول',
+          supplierVat: '310123456700003',
+          date: '2026-04-01',
+          amountHT: 100,
+          vatAmount: 15,
+          totalTTC: 115,
+        },
+        {
+          id: 'c2-doc',
+          createdAt: '2026-04-01T10:01:00Z',
+          uploadedBy: 'dani-square',
+          projectId: 'default-general',
+          accountingPeriod: '2026-04',
+          fileName: 'inv-500.pdf',
+          fileHash: 'same-sha256',
+          documentType: 'Tax Invoice',
+          invoiceNumber: 'INV-500',
+          supplierName: 'المورد الأول',
+          supplierVat: '310123456700003',
+          date: '2026-04-01',
+          amountHT: 100,
+          vatAmount: 15,
+          totalTTC: 115,
+        },
+      ],
+      DEFAULT_SETTINGS
+    );
+
+    expect(docs[0].auditStatus).toBe(AUDIT_STATUSES.COMPLETE);
+    expect(docs[0].duplicateFlag).toBe(DUPLICATE_FLAGS.NONE);
+    expect(docs[1].auditStatus).toBe(AUDIT_STATUSES.COMPLETE);
+    expect(docs[1].duplicateFlag).toBe(DUPLICATE_FLAGS.NONE);
+  });
+
+  it('keeps archiveOnly files free of calculations, duplicate flags, and audit totals', () => {
+    const raw = [
+      {
+        id: 'arch-1',
+        createdAt: '2026-05-01T10:00:00Z',
+        uploadedBy: 'natheel-khaleej',
+        projectId: 'default',
+        accountingPeriod: '2026-05',
+        archiveCategory: '01_فواتير_المبيعات',
+        archiveOnly: true,
+        fileName: 'sales-contract.pdf',
+        documentType: 'Archived Document',
+        amountHT: null,
+        vatAmount: null,
+        totalTTC: null,
+      },
+      {
+        id: 'arch-2',
+        createdAt: '2026-05-01T10:01:00Z',
+        uploadedBy: 'natheel-khaleej',
+        projectId: 'default',
+        accountingPeriod: '2026-05',
+        archiveCategory: '01_فواتير_المبيعات',
+        archiveOnly: true,
+        fileName: 'sales-contract.pdf',
+        documentType: 'Archived Document',
+        amountHT: null,
+        vatAmount: null,
+        totalTTC: null,
+      },
+    ];
+
+    const audited = auditAllDocuments(raw, DEFAULT_SETTINGS);
+    expect(audited[0].auditStatus).toBe(AUDIT_STATUSES.COMPLETE);
+    expect(audited[1].auditStatus).toBe(AUDIT_STATUSES.COMPLETE);
+    expect(audited[1].duplicateFlag).toBe(DUPLICATE_FLAGS.NONE);
+
+    const overview = computeFinancialAuditOverview(audited, DEFAULT_SETTINGS);
+    expect(overview.summaryCards.totalImportedDocuments).toBe(0);
+    expect(overview.summaryCards.totalExpensesTTC).toBe(0);
+    expect(overview.diagnosticBullets).toHaveLength(0);
   });
 });

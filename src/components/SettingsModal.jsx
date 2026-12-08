@@ -380,9 +380,9 @@ function SettingsModalForm({
 
       <ConfirmModal
         open={clearConfirmOpen}
-        title="مسح مستندات العضو الحالي"
-        message="سيؤدي هذا إلى حذف مستندات العضو المحدد وملفاتها فقط. تبقى مستندات بقية الأعضاء ومجموعاتهم محفوظة."
-        confirmLabel="مسح مستنداتي"
+        title="مسح مستندات الشركة الحالية"
+        message="سيؤدي هذا إلى حذف مستندات الشركة المحددة وملفاتها فقط. تبقى مستندات بقية الشركات محفوظة."
+        confirmLabel="مسح مستندات الشركة"
         onCancel={() => setClearConfirmOpen(false)}
         onConfirm={async () => {
           await clearCurrentMemberDocuments();

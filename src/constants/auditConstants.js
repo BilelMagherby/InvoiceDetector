@@ -1,10 +1,27 @@
 export const DOCUMENT_TYPES = [
   'Tax Invoice',
   'Simplified Tax Invoice',
+  'Credit Note',
+  'Debit Note',
   'POS Receipt',
   'Mada Receipt',
   'Payment Receipt',
   'Unknown Document',
+];
+
+export const ZATCA_STATUSES = [
+  'بانتظار التحقق',
+  'متوافقة (المرحلة الأولى - حفظ إلكتروني)',
+  'معتمدة (المرحلة الثانية - ربط وتكامل ZATCA)',
+  'مستند ممسوح ضوئياً (يلزم حفظ الأصل الإلكتروني)',
+  'لا ينطبق (إيصال / مستند غير ضريبي)',
+];
+
+export const RETENTION_OPTIONS = [
+  { years: 6, label: '6 سنوات — ضريبة القيمة المضافة (القاعدة العامة)' },
+  { years: 10, label: '10 سنوات — مستندات الزكاة والقوائم المالية داخل المملكة' },
+  { years: 11, label: '11 سنة — الأصول الرأسمالية المنقولة' },
+  { years: 15, label: '15 سنة — الأصول الرأسمالية غير المنقولة (العقارات)' },
 ];
 
 export const AUDIT_STATUSES = {
@@ -53,9 +70,11 @@ export const EXTRACTION_MODES = [
   { id: 'local', label: 'المعالج المحلي فقط (PDF.js + Tesseract)' },
 ];
 
+export const DEFAULT_ESTABLISHMENT_VAT = '300989839700003';
+
 export const DEFAULT_SETTINGS = {
   companyName: 'المشروع العام',
-  companyVat: '',
+  companyVat: DEFAULT_ESTABLISHMENT_VAT,
   currency: 'ر.س',
   vatRate: 0.15,
   roundingTolerance: 0.05,

@@ -59,13 +59,13 @@ describe('Workspace metadata migration', () => {
 
   it('filters records independently by uploader, group, and accounting month', () => {
     const records = [
-      { id: 'one', uploadedBy: 'asma', projectId: 'group-a', accountingPeriod: '2026-01' },
-      { id: 'two', uploadedBy: 'asma', projectId: 'group-b', accountingPeriod: '2026-01' },
-      { id: 'three', uploadedBy: 'bilel', projectId: 'group-a', accountingPeriod: '2026-02' },
+      { id: 'one', uploadedBy: 'natheel-khaleej', projectId: 'group-a', accountingPeriod: '2026-01' },
+      { id: 'two', uploadedBy: 'natheel-khaleej', projectId: 'group-b', accountingPeriod: '2026-01' },
+      { id: 'three', uploadedBy: 'dani-square', projectId: 'group-a', accountingPeriod: '2026-02' },
     ];
 
     expect(filterWorkspaceDocuments(records, {
-      memberId: 'asma',
+      memberId: 'natheel-khaleej',
       projectId: 'group-a',
       period: '2026-01',
     }).map((doc) => doc.id)).toEqual(['one']);

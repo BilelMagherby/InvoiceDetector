@@ -1,6 +1,8 @@
-import { DEFAULT_PROJECT_ID, TEAM_MEMBERS } from '../constants/teamConstants';
-
-const TEAM_MEMBER_IDS = new Set(TEAM_MEMBERS.map((member) => member.id));
+import {
+  getDocumentRetention,
+  normalizeArchiveCategoryId,
+} from '../constants/archivePolicy';
+import { DEFAULT_PROJECT_ID, isKnownCompanyId } from '../constants/teamConstants';
 
 function getDatePeriod(date) {
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
@@ -24,13 +26,30 @@ export function getAccountingPeriod(doc) {
 }
 
 export function normalizeWorkspaceDocument(doc) {
+  const normalizedCategory = normalizeArchiveCategoryId(doc.archiveCategory || '');
+  const retention = getDocumentRetention({
+    ...doc,
+    archiveCategory: normalizedCategory,
+  });
+
   return {
     ...doc,
     projectId: doc.projectId || DEFAULT_PROJECT_ID,
-    archiveCategory: doc.archiveCategory || '',
+    archiveCategory: normalizedCategory,
     archivePeriod: doc.archivePeriod || '',
-    uploadedBy: TEAM_MEMBER_IDS.has(doc.uploadedBy) ? doc.uploadedBy : '',
+    uploadedBy: isKnownCompanyId(doc.uploadedBy) ? doc.uploadedBy : '',
     accountingPeriod: getAccountingPeriod(doc),
+    journalEntryNumber: doc.journalEntryNumber || '',
+    poNumber: doc.poNumber || '',
+    poMatched: Boolean(doc.poMatched),
+    paymentDate: doc.paymentDate || '',
+    zatcaStatus: doc.zatcaStatus || 'بانتظار التحقق',
+    zatcaUuid: doc.zatcaUuid || '',
+    description: doc.description || '',
+    originalElectronicStored: doc.originalElectronicStored ?? true,
+    retentionYears: doc.retentionYears || retention.years,
+    reviewedBy: doc.reviewedBy || '',
+    reviewedAt: doc.reviewedAt || '',
   };
 }
 

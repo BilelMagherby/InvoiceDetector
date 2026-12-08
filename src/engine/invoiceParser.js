@@ -81,6 +81,7 @@ function extractMoneyTokens(line) {
     .replace(/\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b/gi, ' ')
     .replace(/\b\d+(?:\.\d+)?\s*%/g, ' ')
     .replace(/%\s*\d+(?:\.\d+)?\b/g, ' ')
+    .replace(/\b(?:tid|mid|stan|batch|trace|rrn|aid|terminal|merchant)\s*[:#-]?\s*[A-Z0-9-]+\b/gi, ' ')
     .replace(/(?:\*{2,}|x{2,})\s*\d{4}\b/gi, ' ')
     .replace(/\b\d{9,}\b/g, ' ');
 
@@ -268,10 +269,15 @@ function detectPaymentMethod(text) {
   const cardLast4Match = text.match(/(?:\*{2,4}|x{2,4})\s*(\d{4})\b/i);
   const cardMask = cardLast4Match ? ` (****${cardLast4Match[1]})` : '';
 
+  if (/\b(apple\s*pay)\b|أبل\s*باي/i.test(text)) return `Apple Pay (مدى)${cardMask}`;
+  if (/\b(stc\s*pay)\b/i.test(text)) return `STC Pay${cardMask}`;
   if (/\bmada\b|مدى|\bspan\b|شبكة\s*سعودية/i.test(text)) {
     if (/يدوي|manual/i.test(text)) return `مدى يدوي${cardMask}`;
     if (/شبكة\s*سعودية/i.test(text)) return `شبكة سعودية (مدى)${cardMask}`;
     return `مدى${cardMask}`;
+  }
+  if (/\b(tamara|tabby)\b|تمارا|تابي/i.test(text)) {
+    return /tamara|تمارا/i.test(text) ? 'تمارا (تقسيط)' : 'تابي (تقسيط)';
   }
   if (/\b(visa|mastercard|amex|credit\s*card)\b|بطاقة\s*ائتمان|فيزا|ماستركارد/i.test(text)) {
     return `بطاقة ائتمان${cardMask}`;
@@ -421,6 +427,40 @@ function detectExplicitVatRateMentioned(text) {
   );
 }
 
+function detectExplicitZeroVatMentioned(text) {
+  return /\b0\s*%|\bzero[-\s]*rated\b|\bexempt\b|نسبة\s*الصفر|خاضع\s*لنسبة\s*الصفر|معفى|معفاة|ضريبة\s*0%/i.test(
+    text
+  );
+}
+
+function extractDescriptionSummary(lines, { invoiceNumber = '', poNumber = '', supplierName = '', zatcaUuid = '' } = {}) {
+  const skipRegex =
+    /(total|subtotal|vat|tax|invoice|receipt|date|time|branch|supplier|customer|client|mada|visa|cash|bank|terminal|auth|tid|mid|batch|trace|rrn|uuid|irn|p\.?o\.?\s*(?:no|#|number)?|purchase\s*order|page|welcome|thank|http|www|س\.?ت|هاتف|جوال|ص\.?ب|فاتورة|إيصال|إشعار|الرقم\s*الضريبي|إجمالي|المجموع|ضريبة|المورد|العميل|التاريخ|رقم\s*الفاتورة|أمر\s*شراء|الرصيد|الباقي)/i;
+
+  const ignoredValues = new Set(
+    [invoiceNumber, poNumber, supplierName, zatcaUuid]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  const candidates = [];
+  for (const line of lines) {
+    if (line.length < 4 || line.length > 90) continue;
+    if (ignoredValues.has(line.toLowerCase())) continue;
+    if (skipRegex.test(line)) continue;
+    if (/^[\d\s.,/:-]+$/.test(line)) continue;
+    // Strip trailing tabular numbers from itemized row to keep the clean item description
+    const labelPart = line
+      .replace(/\s+\d+(?:[.,]\d{1,2})?(?:\s+\d+(?:[.,]\d{1,2})?){1,4}\s*$/, '')
+      .trim();
+    if (labelPart.length >= 3 && !/^\d+$/.test(labelPart)) {
+      candidates.push(labelPart);
+    }
+    if (candidates.length >= 3) break;
+  }
+  return candidates.join('، ').slice(0, 140);
+}
+
 /**
  * Parses extracted raw text using ranked bottom-up extraction and algebraic reconciliation.
  */
@@ -438,8 +478,27 @@ export function parseInvoiceText(
 
   const classification = classifyDocument(normalized, fileName);
 
-  const invoiceNumber = extractFirstRegex(normalized, [
-    /(?:invoice\s*(?:no\.?|number|#)|inv\s*(?:no\.?|#)|bill\s*(?:no\.?|#)|reference\s*(?:no\.?|#)|ref\s*(?:no\.?|#)|receipt\s*(?:no\.?|#)|rrn|رقم\s*الفاتورة|رقم\s*المرجع|رقم\s*الإيصال)\s*[:：#-]?\s*([A-Z0-9][A-Z0-9\-_/]{1,32})/i,
+  let invoiceNumber = extractFirstRegex(normalized, [
+    /(?:invoice\s*(?:no\.?|number|#)|inv\s*(?:no\.?|#)|bill\s*(?:no\.?|#)|credit\s*note\s*(?:no\.?|#)|debit\s*note\s*(?:no\.?|#)|reference\s*(?:no\.?|#)|ref\s*(?:no\.?|#)|receipt\s*(?:no\.?|#)|rrn|رقم\s*الفاتورة|رقم\s*الإشعار|رقم\s*المرجع|رقم\s*الإيصال)\s*[:：#-]?\s*([A-Z0-9][A-Z0-9\-_/]{1,32})/i,
+  ]);
+  if (!invoiceNumber) {
+    for (let i = 0; i < lines.length - 1; i += 1) {
+      if (/(?:invoice\s*(?:no|number|#)|رقم\s*الفاتورة|رقم\s*الإشعار|رقم\s*الإيصال)\s*[:：#-]?\s*$/i.test(lines[i])) {
+        const nextTok = lines[i + 1].match(/^([A-Z0-9][A-Z0-9\-_/]{1,32})$/i);
+        if (nextTok && !/^\d{15}$/.test(nextTok[1])) {
+          invoiceNumber = nextTok[1];
+          break;
+        }
+      }
+    }
+  }
+
+  const poNumber = extractFirstRegex(normalized, [
+    /(?:p\.?o\.?\s*(?:no\.?|number|#)|purchase\s*order\s*(?:no\.?|#)?|أمر\s*(?:ال)?شراء\s*(?:رقم|#)?)\s*[:：#-]?\s*([A-Z0-9][A-Z0-9\-_/]{1,28})/i,
+  ]);
+
+  const zatcaUuid = extractFirstRegex(normalized, [
+    /(?:uuid|irn|المعرف\s*الفريد|معرف\s*الفاتورة)\s*[:：#-]?\s*([A-F0-9]{8}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{12}|[A-Z0-9-]{16,40})/i,
   ]);
 
   const approvalCode = extractFirstRegex(normalized, [
@@ -466,15 +525,19 @@ export function parseInvoiceText(
     }
   }
 
-  const timeMatch = normalized.match(/\b([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?:\s*(AM|PM))?\b/i);
+  const timeMatch = normalized.match(
+    /\b([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?:\s*(AM|PM|ص|م|صباحاً|مساءً|صباحا|مساء))?(?=\s|$|[^\w\u0600-\u06FF])/i
+  );
   let time = '';
   if (timeMatch) {
     let hh = Number(timeMatch[1]);
     const mm = timeMatch[2];
     const ss = timeMatch[3];
-    const ampm = timeMatch[4]?.toUpperCase();
-    if (ampm === 'PM' && hh < 12) hh += 12;
-    if (ampm === 'AM' && hh === 12) hh = 0;
+    const meridiem = (timeMatch[4] || '').toUpperCase();
+    const isPm = meridiem === 'PM' || meridiem === 'م' || meridiem.startsWith('مساء');
+    const isAm = meridiem === 'AM' || meridiem === 'ص' || meridiem.startsWith('صباح');
+    if (isPm && hh < 12) hh += 12;
+    if (isAm && hh === 12) hh = 0;
     time = ss
       ? `${String(hh).padStart(2, '0')}:${mm}:${ss}`
       : `${String(hh).padStart(2, '0')}:${mm}`;
@@ -547,7 +610,9 @@ export function parseInvoiceText(
   let calculationNote = '';
   const isTaxDoc =
     classification.documentType === 'Tax Invoice' ||
-    classification.documentType === 'Simplified Tax Invoice';
+    classification.documentType === 'Simplified Tax Invoice' ||
+    classification.documentType === 'Credit Note' ||
+    classification.documentType === 'Debit Note';
   const isReceiptOnly =
     classification.documentType === 'POS Receipt' ||
     classification.documentType === 'Mada Receipt' ||
@@ -588,12 +653,36 @@ export function parseInvoiceText(
     amountHT === null &&
     vatAmount === null &&
     !isReceiptOnly &&
+    detectExplicitZeroVatMentioned(normalized)
+  ) {
+    amountHT = totalTTC;
+    vatAmount = 0;
+    calculationNote = 'Zero-rated / exempt VAT (0%) detected; HT = TTC.';
+  } else if (
+    totalTTC !== null &&
+    amountHT === null &&
+    vatAmount === null &&
+    !isReceiptOnly &&
     (isTaxDoc || (Boolean(supplierVat) && detectExplicitVatRateMentioned(normalized)))
   ) {
     amountHT = round2(totalTTC / (1 + vatRate));
     vatAmount = round2(totalTTC - amountHT);
     calculationNote = `Calculated HT and VAT (${(vatRate * 100).toFixed(0)}%) from TTC.`;
   }
+
+  const description = extractDescriptionSummary(lines.slice(1), {
+    invoiceNumber,
+    poNumber,
+    supplierName,
+    zatcaUuid,
+  });
+  const zatcaStatus = isReceiptOnly
+    ? 'لا ينطبق (إيصال / مستند غير ضريبي)'
+    : zatcaUuid
+    ? 'معتمدة (المرحلة الثانية - ربط وتكامل ZATCA)'
+    : supplierVat
+    ? 'متوافقة (المرحلة الأولى - حفظ إلكتروني)'
+    : 'مستند ممسوح ضوئياً (يلزم حفظ الأصل الإلكتروني)';
 
   const warnings = [];
   const textLen = normalized.trim().length;
@@ -626,6 +715,10 @@ export function parseInvoiceText(
   return {
     invoiceNumber,
     approvalCode,
+    poNumber,
+    zatcaUuid,
+    zatcaStatus,
+    description,
     date,
     time,
     printDate,

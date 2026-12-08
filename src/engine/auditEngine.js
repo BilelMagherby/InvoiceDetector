@@ -1,5 +1,6 @@
 import {
   AUDIT_STATUSES,
+  DEFAULT_ESTABLISHMENT_VAT,
   DEFAULT_SETTINGS,
   DUPLICATE_FLAGS,
 } from '../constants/auditConstants';
@@ -11,6 +12,24 @@ function normalizeStr(v = '') {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function toHalalas(val) {
+  const n = toNumericOrNull(val);
+  return n === null ? 0 : Math.round(n * 100);
+}
+
+function fromHalalas(halalas) {
+  return Math.round(halalas) / 100;
+}
+
+export function isTaxEligibleDoc(docType) {
+  return (
+    docType === 'Tax Invoice' ||
+    docType === 'Simplified Tax Invoice' ||
+    docType === 'Credit Note' ||
+    docType === 'Debit Note'
+  );
 }
 
 function isValidIsoDate(dateStr) {
@@ -52,9 +71,15 @@ export function getArabicStatusLabel(doc) {
   if (dupSuffix) notes.push(dupSuffix);
   if (doc.hasDifferentCustomer) notes.push('عميل مختلف');
   if (doc.yearAnomalyNote || doc.dateDiscrepancy) notes.push('تباين تاريخ');
+  const baseCompleteLabel =
+    doc.documentType === 'Credit Note'
+      ? 'إشعار دائن مكتمل'
+      : doc.documentType === 'Debit Note'
+      ? 'إشعار مدين مكتمل'
+      : 'فاتورة ضريبية مكتملة';
   return notes.length > 0
-    ? `فاتورة ضريبية مكتملة (${notes.join('، ')})`
-    : 'فاتورة ضريبية مكتملة';
+    ? `${baseCompleteLabel} (${notes.join('، ')})`
+    : baseCompleteLabel;
 }
 
 export function translateDocTypeAr(docType) {
@@ -63,6 +88,10 @@ export function translateDocTypeAr(docType) {
       return 'فاتورة ضريبية';
     case 'Simplified Tax Invoice':
       return 'فاتورة مبسطة';
+    case 'Credit Note':
+      return 'إشعار دائن';
+    case 'Debit Note':
+      return 'إشعار مدين';
     case 'POS Receipt':
     case 'Mada Receipt':
       return 'إيصال نقاط بيع';
@@ -115,6 +144,30 @@ export function validateVatNumberFormat(vatNumber, settings = DEFAULT_SETTINGS) 
  * Evaluates a single document against earlier documents in chronological/import order.
  */
 export function auditSingleDocument(doc, earlierDocs = [], settings = DEFAULT_SETTINGS, indexInList = 0) {
+  if (doc.archiveOnly) {
+    return {
+      auditStatus: AUDIT_STATUSES.COMPLETE,
+      duplicateFlag: DUPLICATE_FLAGS.NONE,
+      duplicateOfId: null,
+      duplicateOfRef: '',
+      missingFields: [],
+      yearAnomalyNote: '',
+      customerMismatchNote: '',
+      auditNotes: 'محفوظ في الأرشيف المالي (حفظ مباشر بدون حسابات أو تدقيق).',
+      auditDetails: {
+        expectedVat: null,
+        vatDifference: null,
+        totalDifference: null,
+        effectiveVatRate: null,
+        supplierVatCheck: { present: false, formatValid: true, message: '' },
+        dateValid: true,
+        discrepancies: [],
+        warnings: [],
+        rowLabel: `#${indexInList + 1} (${doc.fileName})`,
+      },
+    };
+  }
+
   const vatRate = Number(settings.vatRate ?? 0.15);
   const tolerance = Number(settings.roundingTolerance ?? 0.05);
   const currentYear = new Date().getFullYear();
@@ -155,6 +208,13 @@ export function auditSingleDocument(doc, earlierDocs = [], settings = DEFAULT_SE
   const supplierVatCheck = validateVatNumberFormat(doc.supplierVat, settings);
   if (supplierVatCheck.present && !supplierVatCheck.formatValid) {
     discrepancies.push(supplierVatCheck.message);
+  }
+  if (
+    doc.supplierVat &&
+    doc.customerVat &&
+    normalizeStr(doc.supplierVat) === normalizeStr(doc.customerVat)
+  ) {
+    warnings.push('الرقم الضريبي للمزود مطابق للرقم الضريبي للعميل — يُرجى التحقق.');
   }
 
   // Date & year checks
@@ -231,6 +291,15 @@ export function auditSingleDocument(doc, earlierDocs = [], settings = DEFAULT_SE
       discrepancies.push(
         `فرق في الضريبة: المتوقع ${expectedVat.toFixed(2)} (${(vatRate * 100).toFixed(0)}%) مقابل ${vatAmount.toFixed(2)}.`
       );
+    } else if (
+      vatAmount === 0 &&
+      amountHT > 0 &&
+      vatRate > 0 &&
+      !isPosOrPaymentReceipt &&
+      totalTTC !== null &&
+      Math.abs(totalTTC - amountHT) <= tolerance
+    ) {
+      warnings.push('ضريبة 0% (معفاة أو خاضعة لنسبة الصفر — يُرجى التحقق من المعالجة الضريبية).');
     }
   }
 
@@ -286,9 +355,29 @@ export function auditSingleDocument(doc, earlierDocs = [], settings = DEFAULT_SE
         const sameAmount =
           totalTTC !== null && pTotal !== null && Math.abs(totalTTC - pTotal) <= tolerance;
 
+        const hasDistinctInvoiceNum =
+          doc.invoiceNumber &&
+          p.invoiceNumber &&
+          normalizeStr(doc.invoiceNumber) !== normalizeStr(p.invoiceNumber);
+        const hasDistinctApproval =
+          doc.approvalCode &&
+          p.approvalCode &&
+          normalizeStr(doc.approvalCode) !== normalizeStr(p.approvalCode);
+        const hasDistinctTime =
+          doc.time && p.time && normalizeStr(doc.time) !== normalizeStr(p.time);
+
         if (sameInv && (sameVat || sameSupplier)) return true;
         if (sameApproval && sameDate && (sameAmount || sameSupplier || sameVat)) return true;
-        if ((sameVat || sameSupplier) && sameDate && sameAmount) return true;
+        if (
+          (sameVat || sameSupplier) &&
+          sameDate &&
+          sameAmount &&
+          !hasDistinctInvoiceNum &&
+          !hasDistinctApproval &&
+          !hasDistinctTime
+        ) {
+          return true;
+        }
         return false;
       });
 
@@ -365,8 +454,17 @@ export function auditAllDocuments(docs = [], settings = DEFAULT_SETTINGS) {
 
   for (let i = 0; i < ordered.length; i += 1) {
     const doc = ordered[i];
+    if (doc.archiveOnly) {
+      auditedAscending.push({
+        ...doc,
+        ...auditSingleDocument(doc, [], settings, i),
+        duplicateOccurrences: 1,
+      });
+      continue;
+    }
     const period = getAccountingPeriod(doc) || 'unassigned';
-    const scopeKey = `${doc.projectId || 'default'}|${period}`;
+    const ownerScope = doc.uploadedBy || 'unassigned';
+    const scopeKey = `${ownerScope}|${doc.projectId || 'default'}|${period}`;
     const earlierDocs = earlierDocsByScope.get(scopeKey) || [];
     const auditedDoc = {
       ...doc,
@@ -388,12 +486,12 @@ export function auditAllDocuments(docs = [], settings = DEFAULT_SETTINGS) {
   // Also detect cross-invoice customer divergence across unique Tax Invoices
   const uniqueTaxCustomersByScope = new Map();
   for (const d of auditedAscending) {
-    if (d.auditStatus === AUDIT_STATUSES.DUPLICATE) continue;
-    const isTaxDoc =
-      d.documentType === 'Tax Invoice' || d.documentType === 'Simplified Tax Invoice';
+    if (d.archiveOnly || d.auditStatus === AUDIT_STATUSES.DUPLICATE) continue;
+    const isTaxDoc = isTaxEligibleDoc(d.documentType);
     if (isTaxDoc && (d.customerName || d.customerVat)) {
       const period = getAccountingPeriod(d) || 'unassigned';
-      const scopeKey = `${d.projectId || 'default'}|${period}`;
+      const ownerScope = d.uploadedBy || 'unassigned';
+      const scopeKey = `${ownerScope}|${d.projectId || 'default'}|${period}`;
       const customers = uniqueTaxCustomersByScope.get(scopeKey) || new Map();
       const key = `${normalizeStr(d.customerName)}|${normalizeStr(d.customerVat)}`;
       if (!customers.has(key)) {
@@ -438,7 +536,8 @@ export function auditAllDocuments(docs = [], settings = DEFAULT_SETTINGS) {
  * - Section 2: Discrepancies & Missing Documents (Grouped Arabic bullets)
  * - Section 3: Final Audit Summary & Clarification Questions
  */
-export function computeFinancialAuditOverview(docs = [], settings = DEFAULT_SETTINGS) {
+export function computeFinancialAuditOverview(rawDocs = [], settings = DEFAULT_SETTINGS) {
+  const docs = rawDocs.filter((d) => !d.archiveOnly);
   const currency = settings.currency || 'ر.س';
   const totalImportedDocuments = docs.length;
   // Sort unique transactions chronologically (newest to oldest by date + time)
@@ -452,21 +551,23 @@ export function computeFinancialAuditOverview(docs = [], settings = DEFAULT_SETT
     });
   const duplicateDocs = docs.filter((d) => d.auditStatus === AUDIT_STATUSES.DUPLICATE);
 
-  let totalExpensesTTC = 0;
-  let totalAmountBeforeVatHT = 0;
-  let totalVAT = 0;
+  let totalExpensesHalalas = 0;
+  let totalAmountBeforeVatHalalas = 0;
+  let totalVatHalalas = 0;
 
   let completeTaxInvoices = 0;
   let incompleteReceipts = 0;
   let needsReviewCount = 0;
 
-  let expensesSupportedByTaxInvoices = 0;
-  let expensesSupportedOnlyByPosReceipts = 0;
-  let totalVerifiedVAT = 0;
-  let taxInvoicesWithVatTTC = 0;
+  let expensesSupportedByTaxInvoicesHalalas = 0;
+  let expensesSupportedOnlyByPosReceiptsHalalas = 0;
+  let totalVerifiedVatHalalas = 0;
+  let taxInvoicesWithVatTtcHalalas = 0;
 
   let taxInvoicesCount = 0;
   let posReceiptsCount = 0;
+  let creditNotesCount = 0;
+  let creditNotesTotalHalalas = 0;
 
   const posRowNumbers = [];
   const missingVatDocs = [];
@@ -489,31 +590,42 @@ export function computeFinancialAuditOverview(docs = [], settings = DEFAULT_SETT
     const vat = toNumericOrNull(doc.vatAmount);
     const ttc = toNumericOrNull(doc.totalTTC);
 
+    const isCreditNote = doc.documentType === 'Credit Note';
+    const sign = isCreditNote ? -1 : 1;
+    const htHalalas = ht !== null ? toHalalas(Math.abs(ht)) * sign : 0;
+    const vatHalalas = vat !== null ? toHalalas(Math.abs(vat)) * sign : 0;
+    const ttcHalalas = ttc !== null ? toHalalas(Math.abs(ttc)) * sign : 0;
+
     if (ttc !== null) {
-      totalExpensesTTC += ttc;
+      totalExpensesHalalas += ttcHalalas;
     }
 
     if (ht !== null && vat !== null) {
-      totalAmountBeforeVatHT += ht;
-      totalVAT += vat;
-      taxInvoicesWithVatTTC += ttc !== null ? ttc : round2(ht + vat) ?? 0;
+      totalAmountBeforeVatHalalas += htHalalas;
+      totalVatHalalas += vatHalalas;
+      taxInvoicesWithVatTtcHalalas +=
+        ttc !== null ? ttcHalalas : (toHalalas(Math.abs(ht)) + toHalalas(Math.abs(vat))) * sign;
     }
 
-    const isTaxDoc =
-      doc.documentType === 'Tax Invoice' || doc.documentType === 'Simplified Tax Invoice';
+    const isTaxDoc = isTaxEligibleDoc(doc.documentType);
+
+    if (isCreditNote) {
+      creditNotesCount += 1;
+      if (ttc !== null) creditNotesTotalHalalas += toHalalas(Math.abs(ttc));
+    }
 
     if (isTaxDoc) {
       taxInvoicesCount += 1;
-      if (ttc !== null) expensesSupportedByTaxInvoices += ttc;
+      if (ttc !== null) expensesSupportedByTaxInvoicesHalalas += ttcHalalas;
     } else {
       posReceiptsCount += 1;
       posRowNumbers.push(rowNum);
-      if (ttc !== null) expensesSupportedOnlyByPosReceipts += ttc;
+      if (ttc !== null) expensesSupportedOnlyByPosReceiptsHalalas += ttcHalalas;
     }
 
     if (doc.auditStatus === AUDIT_STATUSES.COMPLETE) {
       completeTaxInvoices += 1;
-      if (vat !== null) totalVerifiedVAT += vat;
+      if (vat !== null) totalVerifiedVatHalalas += vatHalalas;
     } else if (doc.auditStatus === AUDIT_STATUSES.INCOMPLETE) {
       incompleteReceipts += 1;
     } else if (doc.auditStatus === AUDIT_STATUSES.NEEDS_REVIEW) {
@@ -521,7 +633,7 @@ export function computeFinancialAuditOverview(docs = [], settings = DEFAULT_SETT
     }
 
     if (!doc.supplierVat) missingVatDocs.push({ rowNum, doc });
-    if (!doc.invoiceNumber) missingInvNumDocs.push({ rowNum, doc });
+    if (!doc.invoiceNumber && !doc.approvalCode) missingInvNumDocs.push({ rowNum, doc });
     if (
       doc.auditDetails?.discrepancies?.some(
         (msg) => msg.includes('الضريبة') || msg.includes('الإجمالي')
@@ -557,6 +669,15 @@ export function computeFinancialAuditOverview(docs = [], settings = DEFAULT_SETT
       }
     }
   });
+
+  const totalExpensesTTC = fromHalalas(totalExpensesHalalas);
+  const totalAmountBeforeVatHT = fromHalalas(totalAmountBeforeVatHalalas);
+  const totalVAT = fromHalalas(totalVatHalalas);
+  const expensesSupportedByTaxInvoices = fromHalalas(expensesSupportedByTaxInvoicesHalalas);
+  const expensesSupportedOnlyByPosReceipts = fromHalalas(expensesSupportedOnlyByPosReceiptsHalalas);
+  const totalVerifiedVAT = fromHalalas(totalVerifiedVatHalalas);
+  const taxInvoicesWithVatTTC = fromHalalas(taxInvoicesWithVatTtcHalalas);
+  const creditNotesTotalTTC = fromHalalas(creditNotesTotalHalalas);
 
   // Build Section 2: Arabic Diagnostic Bullets (matching the reference PDF style!)
   const diagnosticBullets = [];
@@ -637,7 +758,7 @@ export function computeFinancialAuditOverview(docs = [], settings = DEFAULT_SETT
     });
   }
 
-  // Technical & formatting notes (date conflicts, bank transfer proofs, missing payment method)
+  // Technical & formatting notes (date conflicts, zero-rated VAT, bank transfer proofs, missing payment method)
   const techNotes = [];
   uniqueDocs.forEach((doc, idx) => {
     const rowNum = idx + 1;
@@ -650,7 +771,18 @@ export function computeFinancialAuditOverview(docs = [], settings = DEFAULT_SETT
         )}) وتاريخ النظام/الطباعة (${formatDateDdMmYyyy(doc.printDate)}).`
       );
     }
+    const zeroOrVatMatchWarn = (doc.auditDetails?.warnings || []).filter(
+      (w) => w.includes('0%') || w.includes('مطابق للرقم الضريبي')
+    );
+    zeroOrVatMatchWarn.forEach((w) => {
+      techNotes.push(`في الملف رقم ${rowNum} (${doc.fileName}): ${w}`);
+    });
   });
+  if (creditNotesCount > 0) {
+    techNotes.push(
+      `تم خصم ${creditNotesCount} إشعار دائن بإجمالي (${totalOfPosFormatted(creditNotesTotalTTC, currency)}) من صافي المصروفات والضريبة بدقة محاسبية.`
+    );
+  }
   for (const { rowNum, doc } of dateIssueDocs) {
     if (doc.yearAnomalyNote) {
       techNotes.push(`في فاتورة ${doc.supplierName || doc.fileName} (رقم ${rowNum}) ${doc.yearAnomalyNote}`);
@@ -740,6 +872,8 @@ export function computeFinancialAuditOverview(docs = [], settings = DEFAULT_SETT
       needsReviewCount,
       taxInvoicesCount,
       posReceiptsCount,
+      creditNotesCount,
+      creditNotesTotalTTC,
     },
     finalSummary: {
       totalImportedFiles: totalImportedDocuments,
@@ -771,9 +905,9 @@ export function generateAuditMarkdownReport({ overview, settings = DEFAULT_SETTI
   lines.push(`## 1. جدول مراجعة الوثائق والفواتير (${summaryCards.uniqueTransactions} عملية فعلية)`);
   lines.push('');
   lines.push(
-    `| # | اسم الملف / المرجع | التاريخ والوقت | المزود | الرقم الضريبي | المبلغ قبل الضريبة (HT) | الضريبة (${vatPct}% VAT) | المجموع الكلي (TTC) | طريقة الخلاص والحالة |`
+    `| # | اسم الملف / المرجع | التاريخ والوقت | المزود | الرقم الضريبي | الرقم الضريبي للمؤسسة | المبلغ قبل الضريبة (HT) | الضريبة (${vatPct}% VAT) | المجموع الكلي (TTC) | طريقة الخلاص والحالة |`
   );
-  lines.push('|---|---|---|---|---|---|---|---|---|');
+  lines.push('|---|---|---|---|---|---|---|---|---|---|');
 
   uniqueDocs.forEach((doc, idx) => {
     const refText = `${doc.fileName} (${translateDocTypeAr(doc.documentType)}${
@@ -784,6 +918,7 @@ export function generateAuditMarkdownReport({ overview, settings = DEFAULT_SETTI
       : 'غير محدد';
     const supText = doc.supplierName || 'غير محدد';
     const vatIdText = doc.supplierVat || 'غير مذكور';
+    const orgVatText = DEFAULT_ESTABLISHMENT_VAT;
     const htText =
       doc.amountHT !== null && doc.amountHT !== undefined
         ? `${Number(doc.amountHT).toFixed(2)} ${currency}`
@@ -798,7 +933,7 @@ export function generateAuditMarkdownReport({ overview, settings = DEFAULT_SETTI
         : 'غير محدد';
     const payStatus = `${doc.paymentMethod || 'غير محدد'} — ${getArabicStatusLabel(doc)}`;
     lines.push(
-      `| ${idx + 1} | ${refText} | ${dtText} | ${supText} | ${vatIdText} | ${htText} | ${vatText} | ${ttcText} | ${payStatus} |`
+      `| ${idx + 1} | ${refText} | ${dtText} | ${supText} | ${vatIdText} | ${orgVatText} | ${htText} | ${vatText} | ${ttcText} | ${payStatus} |`
     );
   });
 

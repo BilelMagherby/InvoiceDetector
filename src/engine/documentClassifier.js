@@ -14,6 +14,33 @@ export function classifyDocument(rawText = '', fileName = '') {
     };
   }
 
+  // 0. Credit Note & Debit Note (ZATCA Section 6 corrections / returns)
+  const hasCreditNote =
+    /\bcredit\s*note\b/i.test(text) ||
+    /إشعار\s*دائن/.test(original) ||
+    /اشعار\s*دائن/.test(original);
+
+  if (hasCreditNote) {
+    return {
+      documentType: 'Credit Note',
+      confidence: 'high',
+      reason: 'Matched Credit Note (إشعار دائن) heading.',
+    };
+  }
+
+  const hasDebitNote =
+    /\bdebit\s*note\b/i.test(text) ||
+    /إشعار\s*مدين/.test(original) ||
+    /اشعار\s*مدين/.test(original);
+
+  if (hasDebitNote) {
+    return {
+      documentType: 'Debit Note',
+      confidence: 'high',
+      reason: 'Matched Debit Note (إشعار مدين) heading.',
+    };
+  }
+
   // 1. Simplified Tax Invoice (check BEFORE Mada so "فاتورة مبسطة" paid by "مدى" stays Simplified Tax Invoice)
   const hasSimplifiedTax =
     /simplified\s+tax\s+invoice/i.test(text) ||

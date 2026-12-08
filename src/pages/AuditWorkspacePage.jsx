@@ -1,34 +1,53 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  BarChart3,
+  Building2,
   CheckCircle2,
+  ChevronDown,
   Copy,
+  Download,
   Eye,
+  FileCheck2,
   FileDown,
+  FileSpreadsheet,
   FolderCheck,
-  FolderPlus,
+  FolderOpen,
+  Layers,
   Loader2,
   Menu,
   Pencil,
+  Plus,
+  Receipt,
   RotateCcw,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   Trash2,
   UploadCloud,
-  Users,
+  Wand2,
   X,
 } from 'lucide-react';
+import {
+  buildArchiveFolderPath,
+  buildStandardArchiveFileName,
+  getArchiveFolderMeta,
+  getDocumentRetention,
+  OFFICIAL_ARCHIVE_FOLDERS,
+  WORKFLOW_STAGES_GUIDE,
+} from '../constants/archivePolicy';
 import { CategoryPdfModal } from '../components/CategoryPdfModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { InvoiceEditModal } from '../components/InvoiceEditModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { AuditStatusText } from '../components/StatusBadge';
-import { AUDIT_STATUSES } from '../constants/auditConstants';
-import { getTeamMemberName, TEAM_MEMBERS } from '../constants/teamConstants';
+import { AUDIT_STATUSES, DEFAULT_ESTABLISHMENT_VAT } from '../constants/auditConstants';
+import { getTeamMemberName } from '../constants/teamConstants';
 import {
   computeFinancialAuditOverview,
   generateAuditMarkdownReport,
@@ -39,8 +58,12 @@ import { processDocumentFile } from '../engine/ocrProcessor';
 import {
   filterWorkspaceDocuments,
   getAccountingPeriod,
-  getWorkspaceQualitySummary,
 } from '../engine/workspaceData';
+import {
+  downloadDocumentWithStandardName,
+  downloadOriginalDocumentFile,
+  exportArchiveIndexExcel,
+} from '../exports/indexExport';
 import { exportFinancialAuditPdf } from '../exports/pdfReport';
 import { useAppStore } from '../store/useAppStore';
 import {
@@ -55,11 +78,12 @@ function isAcceptedFile(file) {
     file.type === 'application/pdf' ||
     file.type === 'image/jpeg' ||
     file.type === 'image/jpg' ||
-    file.type === 'image/png'
+    file.type === 'image/png' ||
+    file.type === 'image/webp'
   ) {
     return true;
   }
-  return /\.(pdf|jpe?g|png)$/i.test(file.name);
+  return /\.(pdf|jpe?g|png|webp)$/i.test(file.name);
 }
 
 function computeArabicPeriod(documents) {
@@ -81,51 +105,41 @@ function SortIcon({ field, sortField, sortDir }) {
   );
 }
 
-const ARCHIVE_CATEGORIES = [
-  { id: '00_ADMIN', label: '00 - الإدارة', color: 'slate' },
-  { id: '01_PURCHASES', label: '01 - المشتريات', color: 'sky' },
-  { id: '02_SALES', label: '02 - المبيعات', color: 'emerald' },
-  { id: '03_CREDIT_NOTES', label: '03 - إشعارات دائنة', color: 'amber' },
-  { id: '04_BANK', label: '04 - البنك', color: 'indigo' },
-  { id: '05_CASH_EXPENSES', label: '05 - المصاريف النقدية', color: 'orange' },
-  { id: '06_TAX_VAT', label: '06 - الضريبة VAT', color: 'violet' },
-  { id: '07_ZAKAT', label: '07 - الزكاة', color: 'teal' },
-  { id: '08_FIXED_ASSETS', label: '08 - الأصول الثابتة', color: 'cyan' },
-  { id: '09_INVENTORY', label: '09 - المخزون', color: 'lime' },
-  { id: '10_PAYROLL', label: '10 - الرواتب', color: 'rose' },
-  { id: '11_ACCOUNTING_EXPORTS', label: '11 - صادرات المحاسبة', color: 'blue' },
-  { id: '99_EXCEPTIONS', label: '99 - الاستثناءات', color: 'red' },
-];
+const ARCHIVE_CATEGORIES = OFFICIAL_ARCHIVE_FOLDERS;
+const CURRENT_YEAR = String(new Date().getFullYear());
 
 const ARCHIVE_MONTHS = [
-  ['2026-01', '01_JAN'],
-  ['2026-02', '02_FEB'],
-  ['2026-03', '03_MAR'],
-  ['2026-04', '04_APR'],
-  ['2026-05', '05_MAY'],
-  ['2026-06', '06_JUN'],
-  ['2026-07', '07_JUL'],
-  ['2026-08', '08_AUG'],
-  ['2026-09', '09_SEP'],
-  ['2026-10', '10_OCT'],
-  ['2026-11', '11_NOV'],
-  ['2026-12', '12_DEC'],
+  ['01', '01 - يناير'],
+  ['02', '02 - فبراير'],
+  ['03', '03 - مارس'],
+  ['04', '04 - أبريل'],
+  ['05', '05 - مايو'],
+  ['06', '06 - يونيو'],
+  ['07', '07 - يوليو'],
+  ['08', '08 - أغسطس'],
+  ['09', '09 - سبتمبر'],
+  ['10', '10 - أكتوبر'],
+  ['11', '11 - نوفمبر'],
+  ['12', '12 - ديسمبر'],
 ];
 
 export function AuditWorkspacePage() {
   const documents = useAppStore((s) => s.documents);
   const projects = useAppStore((s) => s.projects);
+  const companies = useAppStore((s) => s.companies);
   const activeMemberId = useAppStore((s) => s.activeMemberId);
   const settings = useAppStore((s) => s.settings);
-  const addDocumentWithBlob = useAppStore((s) => s.addDocumentWithBlob);
+  const addDocumentsBatch = useAppStore((s) => s.addDocumentsBatch);
   const setActiveMember = useAppStore((s) => s.setActiveMember);
-  const addProject = useAppStore((s) => s.addProject);
+  const addCompanyProject = useAppStore((s) => s.addCompanyProject);
   const claimDocument = useAppStore((s) => s.claimDocument);
+  const claimAllUnassignedDocuments = useAppStore((s) => s.claimAllUnassignedDocuments);
   const updateDocument = useAppStore((s) => s.updateDocument);
   const markDocumentVerified = useAppStore((s) => s.markDocumentVerified);
   const clearDuplicateFlag = useAppStore((s) => s.clearDuplicateFlag);
   const deleteDocument = useAppStore((s) => s.deleteDocument);
   const assignDocumentsToArchive = useAppStore((s) => s.assignDocumentsToArchive);
+  const autoClassifyArchiveDocuments = useAppStore((s) => s.autoClassifyArchiveDocuments);
   const clearCurrentMemberDocuments = useAppStore((s) => s.clearCurrentMemberDocuments);
   const addToast = useAppStore((s) => s.addToast);
 
@@ -133,16 +147,11 @@ export function AuditWorkspacePage() {
   const [splitPdfPages, setSplitPdfPages] = useState(false);
   const [processingList, setProcessingList] = useState([]);
   const [search, setSearch] = useState('');
-  const [viewMode, setViewMode] = useState('UNIQUE'); // 'UNIQUE' | 'COMPLETE' | 'INCOMPLETE' | 'NEEDS REVIEW' | 'DUPLICATE' | 'ALL'
+  const [viewMode, setViewMode] = useState('UNIQUE');
   const [sortField, setSortField] = useState('date');
   const [sortDir, setSortDir] = useState('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [memberFilter, setMemberFilter] = useState('all');
-  const [projectFilter, setProjectFilter] = useState('all');
-  const [uploadProjectId, setUploadProjectId] = useState('default');
-  const [periodFilter, setPeriodFilter] = useState('all');
-  const [newProjectName, setNewProjectName] = useState('');
 
   const [previewDoc, setPreviewDoc] = useState(null);
   const [editDoc, setEditDoc] = useState(null);
@@ -151,47 +160,105 @@ export function AuditWorkspacePage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeNav, setActiveNav] = useState('dashboard');
+  const [archiveYear, setArchiveYear] = useState(CURRENT_YEAR);
   const [archiveCategory, setArchiveCategory] = useState('all');
   const [archiveMonth, setArchiveMonth] = useState('all');
-  const [targetArchiveCategory, setTargetArchiveCategory] = useState('01_PURCHASES');
+  const [targetArchiveCategory, setTargetArchiveCategory] = useState('02_فواتير_المشتريات');
   const [selectedDocIds, setSelectedDocIds] = useState([]);
   const [lastScannedDocIds, setLastScannedDocIds] = useState([]);
   const [pdfModalCategory, setPdfModalCategory] = useState(null);
 
   const fileInputRef = useRef(null);
+  const uploadTargetCategoryRef = useRef('');
+  const [addingProject, setAddingProject] = useState(false);
+  const [newProjectName, setNewProjectName] = useState('');
+  const [archiveNavOpen, setArchiveNavOpen] = useState(false);
 
   const currency = settings.currency || 'ر.س';
   const vatRatePct = ((settings.vatRate ?? 0.15) * 100).toFixed(0);
   const geminiActive =
     (settings.extractionMode || 'auto') !== 'local' && Boolean(resolveGeminiApiKey(settings));
 
-  const periods = useMemo(
-    () => [...new Set(documents.map(getAccountingPeriod).filter(Boolean))].sort().reverse(),
+  const archivePeriodFilter =
+    archiveMonth === 'all' ? 'all' : `${archiveYear}-${archiveMonth}`;
+
+  const effectiveSettings = useMemo(
+    () => ({
+      ...settings,
+      companyName: activeMemberId
+        ? getTeamMemberName(activeMemberId)
+        : settings.companyName,
+    }),
+    [settings, activeMemberId]
+  );
+
+  // Isolate every project/company so switching "الشركة النشطة (للعمل عليها)" switches all files & operations
+  const companyDocs = useMemo(
+    () =>
+      filterWorkspaceDocuments(documents, {
+        memberId: activeMemberId || 'unassigned',
+      }),
+    [documents, activeMemberId]
+  );
+
+  const unassignedDocsCount = useMemo(
+    () => documents.filter((doc) => !doc.uploadedBy).length,
     [documents]
   );
-  const scopedDocs = useMemo(
-    () => filterWorkspaceDocuments(documents, {
-      memberId: memberFilter,
-      projectId: projectFilter,
-      period: periodFilter,
-      archiveCategory,
-      archiveMonth,
-    }),
-    [documents, memberFilter, projectFilter, periodFilter, archiveCategory, archiveMonth]
+
+  const availableArchiveYears = useMemo(() => {
+    const yearsFromDocs = companyDocs
+      .map((d) => (getAccountingPeriod(d) || d.archivePeriod || '').slice(0, 4))
+      .filter((y) => /^\d{4}$/.test(y));
+    return Array.from(new Set([CURRENT_YEAR, '2026', '2025', ...yearsFromDocs]))
+      .sort()
+      .reverse();
+  }, [companyDocs]);
+
+  const selectedFolderMeta = useMemo(
+    () => ARCHIVE_CATEGORIES.find((category) => category.id === activeNav) || null,
+    [activeNav]
   );
+
+  const scopedDocs = useMemo(
+    () =>
+      filterWorkspaceDocuments(companyDocs, {
+        archiveCategory,
+        archiveMonth: archivePeriodFilter,
+      }),
+    [companyDocs, archiveCategory, archivePeriodFilter]
+  );
+
   const overview = useMemo(
-    () => computeFinancialAuditOverview(scopedDocs, settings),
-    [scopedDocs, settings]
+    () => computeFinancialAuditOverview(scopedDocs, effectiveSettings),
+    [scopedDocs, effectiveSettings]
   );
 
   const { uniqueDocs, duplicateDocs, diagnosticBullets, summaryCards, finalSummary } = overview;
-  const qualitySummary = useMemo(
-    () => getWorkspaceQualitySummary(documents, projects),
-    [documents, projects]
-  );
-  const currentMemberDocCount = documents.filter(
-    (doc) => activeMemberId && doc.uploadedBy === activeMemberId
-  ).length;
+  const currentMemberDocCount = activeMemberId ? companyDocs.length : 0;
+
+  const handleSelectCompany = (nextMemberId) => {
+    setActiveMember(nextMemberId);
+    setSelectedDocIds([]);
+    setLastScannedDocIds([]);
+    setSearch('');
+    setViewMode('UNIQUE');
+    setPage(1);
+  };
+
+  const handleCreateProject = (event) => {
+    if (event) event.preventDefault();
+    const created = addCompanyProject(newProjectName);
+    if (created) {
+      setNewProjectName('');
+      setAddingProject(false);
+      setSelectedDocIds([]);
+      setLastScannedDocIds([]);
+      setSearch('');
+      setViewMode('UNIQUE');
+      setPage(1);
+    }
+  };
 
   const displayedDocs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -201,7 +268,7 @@ export function AuditWorkspacePage() {
         : viewMode === 'DUPLICATE'
         ? duplicateDocs
         : viewMode === 'ALL'
-        ? scopedDocs
+        ? scopedDocs.filter((d) => !d.archiveOnly)
         : uniqueDocs.filter((d) => d.auditStatus === viewMode);
 
     return baseList
@@ -212,6 +279,8 @@ export function AuditWorkspacePage() {
           d.invoiceNumber,
           d.supplierName,
           d.supplierVat,
+          d.journalEntryNumber,
+          d.poNumber,
           getTeamMemberName(d.uploadedBy),
           projects.find((project) => project.id === d.projectId)?.name,
         ]
@@ -237,6 +306,22 @@ export function AuditWorkspacePage() {
       });
   }, [scopedDocs, projects, uniqueDocs, duplicateDocs, viewMode, search, sortField, sortDir]);
 
+  const archivedFolderDocs = useMemo(() => {
+    if (!selectedFolderMeta) return [];
+    const q = search.trim().toLowerCase();
+    return scopedDocs
+      .filter((d) => {
+        if (!q) return true;
+        const hay = [d.fileName, d.supplierName, getTeamMemberName(d.uploadedBy)]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
+      })
+      .slice()
+      .sort((a, b) => (b.createdAt || b.date || '').localeCompare(a.createdAt || a.date || ''));
+  }, [selectedFolderMeta, scopedDocs, search]);
+
   const totalPages = Math.max(1, Math.ceil(displayedDocs.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const paginatedDocs = displayedDocs.slice((safePage - 1) * pageSize, safePage * pageSize);
@@ -250,9 +335,24 @@ export function AuditWorkspacePage() {
     }
   };
 
-  const handleImportFiles = async (fileList) => {
+  const openUploadPicker = (targetCategory = '') => {
     if (!activeMemberId) {
-      addToast('اختر العضو الذي يرفع هذه الملفات أولاً.', 'warning');
+      addToast('اختر الشركة النشطة من القائمة الجانبية أو مربع الرفع أولاً لبدء رفع الملفات.', 'warning');
+      return;
+    }
+    uploadTargetCategoryRef.current = targetCategory;
+    fileInputRef.current?.click();
+  };
+
+  const handleImportFiles = async (fileList, explicitCategory = '') => {
+    const resolvedCategory =
+      explicitCategory ||
+      uploadTargetCategoryRef.current ||
+      (archiveCategory === 'all' || archiveCategory === 'unclassified' ? '' : archiveCategory);
+    uploadTargetCategoryRef.current = '';
+
+    if (!activeMemberId) {
+      addToast('اختر الشركة التي تعمل عليها أولاً من القائمة الجانبية.', 'warning');
       return;
     }
     const files = Array.from(fileList || []);
@@ -261,9 +361,48 @@ export function AuditWorkspacePage() {
     const valid = files.filter(isAcceptedFile);
     const skipped = files.length - valid.length;
     if (skipped > 0) {
-      addToast(`تم تخطي ${skipped} ملف غير مدعوم. الصيغ المسموحة: PDF, JPG, PNG.`, 'warning');
+      addToast(`تم تخطي ${skipped} ملف غير مدعوم. الصيغ المسموحة: PDF, JPG, PNG, WEBP.`, 'warning');
     }
     if (valid.length === 0) return;
+
+    // The 12 sections inside "الأرشيف المالي" only upload and save files directly without OCR or calculations
+    const isArchiveOnlyUpload = Boolean(explicitCategory || (resolvedCategory && selectedFolderMeta));
+    if (isArchiveOnlyUpload && resolvedCategory) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const selectedArchivePeriod = archiveMonth === 'all' ? '' : `${archiveYear}-${archiveMonth}`;
+      const directEntries = valid.map((file) => {
+        const fileDate =
+          file.lastModified && Number.isFinite(file.lastModified)
+            ? new Date(file.lastModified).toISOString().slice(0, 10)
+            : todayIso;
+        return {
+          fileBlob: file,
+          docInput: {
+            uploadedBy: activeMemberId,
+            projectId: projects[0]?.id || 'default',
+            fileName: file.name,
+            fileType: file.type || 'application/pdf',
+            fileSize: file.size || 0,
+            date: fileDate,
+            accountingPeriod: selectedArchivePeriod || fileDate.slice(0, 7),
+            archiveCategory: resolvedCategory,
+            archivePeriod: selectedArchivePeriod,
+            archiveOnly: true,
+            documentType: 'Archived Document',
+            extractionMethod: 'حفظ مباشر في الأرشيف',
+            amountHT: null,
+            vatAmount: null,
+            totalTTC: null,
+            supplierName: '',
+            supplierVat: '',
+            invoiceNumber: '',
+          },
+        };
+      });
+      const savedDocs = await addDocumentsBatch(directEntries);
+      addToast(`تم رفع وحفظ ${savedDocs.length} ملف في القسم بنجاح.`, 'success');
+      return;
+    }
 
     const jobs = valid.map((f, i) => ({
       key: `${Date.now()}_${i}_${f.name}`,
@@ -273,50 +412,56 @@ export function AuditWorkspacePage() {
     }));
     setProcessingList((prev) => [...prev, ...jobs]);
 
-    let addedCount = 0;
-    const newlyAddedIds = [];
-    for (let i = 0; i < valid.length; i += 1) {
-      const file = valid[i];
-      const jobKey = jobs[i].key;
-      try {
-        const extractedItems = await processDocumentFile(
-          file,
-          settings,
-          (stage, progress) => {
-            setProcessingList((prev) =>
-              prev.map((j) => (j.key === jobKey ? { ...j, stage, progress } : j))
-            );
-          },
-          splitPdfPages,
-          (warnMsg) => addToast(warnMsg, 'warning')
-        );
-        for (const item of extractedItems) {
-          const savedDoc = await addDocumentWithBlob(
-            {
-              ...item,
-              uploadedBy: activeMemberId,
-              projectId: uploadProjectId,
-              accountingPeriod: item.accountingPeriod || getAccountingPeriod(item),
-              archiveCategory: archiveCategory === 'all' || archiveCategory === 'unclassified'
-                ? ''
-                : archiveCategory,
-              archivePeriod: archiveMonth === 'all' ? '' : archiveMonth,
-            },
-            file
-          );
-          if (savedDoc?.id) newlyAddedIds.push(savedDoc.id);
-          addedCount += 1;
-        }
-      } catch (err) {
-        addToast(`تعذرت قراءة الملف "${file.name}": ${err?.message || 'ملف تالف'}`, 'error');
-      } finally {
-        setProcessingList((prev) => prev.filter((j) => j.key !== jobKey));
-      }
-    }
+    const extractedEntries = [];
+    let nextIndex = 0;
+    const workerCount = Math.min(3, valid.length);
 
-    if (addedCount > 0) {
+    const runWorker = async () => {
+      while (nextIndex < valid.length) {
+        const i = nextIndex;
+        nextIndex += 1;
+        const file = valid[i];
+        const jobKey = jobs[i].key;
+        try {
+          const extractedItems = await processDocumentFile(
+            file,
+            settings,
+            (stage, progress) => {
+              setProcessingList((prev) =>
+                prev.map((j) => (j.key === jobKey ? { ...j, stage, progress } : j))
+              );
+            },
+            splitPdfPages,
+            (warnMsg) => addToast(warnMsg, 'warning')
+          );
+          for (const item of extractedItems) {
+            extractedEntries.push({
+              fileBlob: file,
+              docInput: {
+                ...item,
+                uploadedBy: activeMemberId,
+                projectId: projects[0]?.id || 'default',
+                accountingPeriod: item.accountingPeriod || getAccountingPeriod(item),
+                archiveCategory: resolvedCategory,
+                archivePeriod: archiveMonth === 'all' ? '' : `${archiveYear}-${archiveMonth}`,
+              },
+            });
+          }
+        } catch (err) {
+          addToast(`تعذرت قراءة الملف "${file.name}": ${err?.message || 'ملف تالف'}`, 'error');
+        } finally {
+          setProcessingList((prev) => prev.filter((j) => j.key !== jobKey));
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, runWorker));
+
+    if (extractedEntries.length > 0) {
+      const savedDocs = await addDocumentsBatch(extractedEntries);
+      const newlyAddedIds = savedDocs.map((d) => d.id);
       setLastScannedDocIds(newlyAddedIds);
-      addToast(`تم استيراد ومراجعة ${addedCount} مستند تلقائياً.`, 'success');
+      addToast(`تم استيراد ومراجعة ${savedDocs.length} مستند تلقائياً.`, 'success');
     }
   };
 
@@ -328,9 +473,22 @@ export function AuditWorkspacePage() {
     await exportFinancialAuditPdf({
       documents: scopedDocs,
       overview,
-      settings,
+      settings: effectiveSettings,
     });
     addToast('تم إنشاء وتنزيل تقرير PDF باللغة العربية.', 'success');
+  };
+
+  const handleExportExcel = () => {
+    if (scopedDocs.length === 0) {
+      addToast('يرجى استيراد فاتورة أو إيصال واحد على الأقل قبل تصدير الفهرس.', 'warning');
+      return;
+    }
+    exportArchiveIndexExcel({
+      documents: scopedDocs,
+      settings: effectiveSettings,
+      folderLabel: archiveCategory === 'all' ? '' : archiveCategory,
+    });
+    addToast('تم تصدير الفهرس الإلكتروني وسجل المتابعة بصيغة Excel.', 'success');
   };
 
   const handleCopyMarkdown = async () => {
@@ -338,7 +496,7 @@ export function AuditWorkspacePage() {
       addToast('يرجى استيراد فاتورة أو إيصال واحد على الأقل قبل النسخ.', 'warning');
       return;
     }
-    const md = generateAuditMarkdownReport({ overview, settings });
+    const md = generateAuditMarkdownReport({ overview, settings: effectiveSettings });
     try {
       await navigator.clipboard.writeText(md);
       addToast('تم نسخ تقرير التدقيق بصيغة Markdown إلى الحافظة.', 'success');
@@ -347,1182 +505,1542 @@ export function AuditWorkspacePage() {
     }
   };
 
-  const periodText =
-    periodFilter === 'unassigned'
-      ? 'بدون فترة محددة'
-      : periodFilter !== 'all'
-        ? periodFilter
-        : computeArabicPeriod(uniqueDocs);
-  const projectText =
-    projectFilter === 'all'
-      ? 'جميع المجموعات'
-      : projectFilter === 'unassigned'
-        ? 'بلا مجموعة'
-        : projects.find((project) => project.id === projectFilter)?.name || 'مجموعة غير معروفة';
-  const memberText =
-    memberFilter === 'all'
-      ? 'جميع الأعضاء'
-      : memberFilter === 'unassigned'
-        ? 'غير منسوب'
-        : getTeamMemberName(memberFilter);
+  const periodText = computeArabicPeriod(uniqueDocs);
+  const activeCompanyText = activeMemberId
+    ? getTeamMemberName(activeMemberId)
+    : 'ملفات غير منسوبة لشركة';
 
-  const handleAddProject = async (event) => {
-    event.preventDefault();
-    const project = await addProject(newProjectName);
-    if (project) {
-      setProjectFilter(project.id);
-      setUploadProjectId(project.id);
-      setNewProjectName('');
-    }
-  };
-
-  const navigateToSection = (id, navId = id) => {
+  const navigateToSection = (_id, navId = _id) => {
     setActiveNav(navId);
     setSidebarOpen(false);
+    setPage(1);
+    setSearch('');
     const archiveCategoryItem = ARCHIVE_CATEGORIES.find((category) => category.id === navId);
     if (archiveCategoryItem) {
       setArchiveCategory(archiveCategoryItem.id);
-      setPage(1);
-      setPdfModalCategory(archiveCategoryItem);
-    } else if (navId === 'dashboard' || navId === 'documents') {
+    } else if (
+      navId === 'dashboard' ||
+      navId === 'documents' ||
+      navId === 'discrepancies'
+    ) {
       setArchiveCategory('all');
-      setPage(1);
     }
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const sidebarGroups = [
-    {
-      label: 'التنقل الرئيسي',
-      items: [
-        { id: 'dashboard', label: 'لوحة التدقيق', target: 'dashboard-section' },
-        { id: 'documents', label: 'سجل المستندات', target: 'invoice-register' },
-        { id: 'discrepancies', label: 'التناقضات والمكررات', target: 'discrepancies-section' },
-        { id: 'audit-summary', label: 'ملخص التدقيق', target: 'audit-summary-section' },
-      ],
-    },
-    {
-      label: 'هيكل أرشيف 2026',
-      items: [
-        { id: '00_ADMIN', label: '00 - الإدارة', target: 'archive-browser' },
-        { id: '01_PURCHASES', label: '01 - المشتريات', target: 'archive-browser' },
-        { id: '02_SALES', label: '02 - المبيعات', target: 'archive-browser' },
-        { id: '03_CREDIT_NOTES', label: '03 - إشعارات دائنة', target: 'archive-browser' },
-        { id: '04_BANK', label: '04 - البنك', target: 'archive-browser' },
-        { id: '05_CASH_EXPENSES', label: '05 - المصاريف النقدية', target: 'archive-browser' },
-        { id: '06_TAX_VAT', label: '06 - الضريبة VAT', target: 'archive-browser' },
-        { id: '07_ZAKAT', label: '07 - الزكاة', target: 'archive-browser' },
-        { id: '08_FIXED_ASSETS', label: '08 - الأصول الثابتة', target: 'archive-browser' },
-        { id: '09_INVENTORY', label: '09 - المخزون', target: 'archive-browser' },
-        { id: '10_PAYROLL', label: '10 - الرواتب', target: 'archive-browser' },
-        { id: '11_ACCOUNTING_EXPORTS', label: '11 - صادرات المحاسبة', target: 'archive-browser' },
-        { id: '99_EXCEPTIONS', label: '99 - الاستثناءات', target: 'archive-browser' },
-      ],
-    },
+  const mainNavItems = [
+    { id: 'dashboard', label: 'لوحة التدقيق والتقارير', target: 'dashboard-section', icon: BarChart3 },
+    { id: 'documents', label: 'سجل المتابعة والفواتير', target: 'invoice-register', icon: Receipt },
+    { id: 'discrepancies', label: 'التناقضات والمكررات', target: 'discrepancies-section', icon: AlertTriangle },
   ];
 
-  return (
-    <div dir="rtl" className="min-h-screen bg-slate-100 text-slate-900 pb-12">
-      {/* Top Toolbar */}
-      <div className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
-        <div className="mx-auto max-w-[1440px] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(true)}
-              className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700"
-              aria-label="فتح القائمة الجانبية"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#133b6c] text-white font-bold text-sm">
-              SI
-            </div>
-            <div>
-              <div className="text-sm font-bold text-slate-900">المدقق الذكي للفواتير</div>
-              <div className="text-[11px] text-slate-500">
-                {geminiActive
-                  ? `استخراج ذكي عبر ${settings.geminiModel || 'gemini-3.5-flash-lite'} + تدقيق حسابي آلي`
-                  : 'المعالج المحلي (PDF.js + Tesseract OCR) • أضف مفتاح Gemini من الإعدادات'}
-              </div>
-            </div>
+  const renderUploadDropzone = (targetFolder = null) => (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragActive(true);
+      }}
+      onDragLeave={() => setDragActive(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragActive(false);
+        handleImportFiles(e.dataTransfer.files, targetFolder?.id || '');
+      }}
+      onClick={() => openUploadPicker(targetFolder?.id || '')}
+      className={`group cursor-pointer rounded-2xl border-2 border-dashed px-6 py-6 transition-all ${
+        dragActive
+          ? 'border-[#0f294a] bg-sky-50/70'
+          : 'border-slate-300/90 bg-gradient-to-l from-slate-50/80 via-white to-sky-50/30 hover:border-[#0f294a]/60 hover:bg-sky-50/30'
+      }`}
+    >
+      <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#0f294a] text-white shadow-md shadow-sky-950/15 group-hover:scale-105 transition-transform">
+            <UploadCloud className="h-6 w-6" />
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
-                geminiActive
-                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
-                  : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              {geminiActive ? 'Gemini AI مفعّل' : 'تفعيل Gemini AI'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <UploadCloud className="h-4 w-4 text-[#133b6c]" />
-              استيراد فواتير
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Settings className="h-4 w-4 text-slate-600" />
-              الإعدادات (%{vatRatePct})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (!activeMemberId) {
-                  addToast('اختر عضواً من الفريق أولاً.', 'warning');
-                  return;
-                }
-                if (currentMemberDocCount === 0) {
-                  addToast('لا توجد ملفات مرفوعة للعضو الحالي.', 'info');
-                  return;
-                }
-                setResetConfirmOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 shadow-xs"
-            >
-              <RotateCcw className="h-4 w-4" />
-              حذف ملفاتي
-            </button>
-
-            <button
-              type="button"
-              onClick={handleCopyMarkdown}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Copy className="h-4 w-4 text-slate-600" />
-              نسخ Markdown
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportPdf}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#133b6c] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0f2f57] shadow-xs"
-            >
-              <FileDown className="h-4 w-4" />
-              تصدير تقرير PDF
-            </button>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm sm:text-base font-bold text-slate-900">
+                {targetFolder
+                  ? `اسحب وأفلت الفواتير أو الملفات (PDF, JPG, PNG, WEBP) أو اضغط للرفع والحفظ في «${targetFolder.shortLabel}»`
+                  : 'اسحب وأفلت عدة ملفات للفواتير والإيصالات (PDF, JPG, PNG) أو اضغط للاستيراد'}
+              </span>
+              {targetFolder && (
+                <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-[10.5px] font-bold text-[#0f294a]">
+                  {targetFolder.label}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              {targetFolder
+                ? 'حفظ مباشر وسريع للملفات داخل هذا القسم بدون قراءة آلية أو حسابات ضريبية.'
+                : 'يمكنك تحديد أو سحب عدة ملفات معاً دفعة واحدة — قراءة مباشرة، تدقيق ضريبي آلي، وتوليد التسمية القياسية تلقائياً.'}
+            </p>
           </div>
         </div>
-      </div>
 
+        <div className="flex flex-wrap items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+          {!activeMemberId && (
+            <div className="flex items-center gap-1.5">
+              <select
+                value={activeMemberId}
+                onChange={(e) => handleSelectCompany(e.target.value)}
+                aria-label="اختر الشركة للرفع"
+                className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 focus:border-[#0f294a] focus:outline-none"
+              >
+                <option value="">اختر الشركة أولاً...</option>
+                {companies.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setAddingProject(true)}
+                aria-label="إضافة مشروع جديد"
+                title="إضافة مشروع جديد"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-[#0f294a]/25 bg-[#0f294a] text-white hover:bg-[#173b69] shadow-2xs transition-colors"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+          {!targetFolder && (
+            <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 cursor-pointer shadow-2xs hover:bg-slate-50">
+              <input
+                type="checkbox"
+                checked={splitPdfPages}
+                onChange={(e) => setSplitPdfPages(e.target.checked)}
+                className="rounded border-slate-300 text-[#0f294a]"
+              />
+              فصل صفحات PDF متعدد الفواتير
+            </label>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div dir="rtl" className="min-h-screen bg-[#f3f6fa] text-slate-900 flex">
+      {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
         <button
           type="button"
           aria-label="إغلاق القائمة الجانبية"
           onClick={() => setSidebarOpen(false)}
-          className="fixed inset-0 z-40 bg-slate-950/30 lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
         />
       )}
 
-      <div className="mx-auto max-w-[1440px] px-3 sm:px-5 pt-4 pb-10 flex items-start gap-4">
-        <aside
-          className={`fixed lg:sticky top-0 lg:top-[73px] right-0 lg:right-auto z-50 lg:z-20 h-screen lg:h-[calc(100vh-89px)] w-[278px] lg:w-[240px] shrink-0 overflow-y-auto border-l border-slate-200 bg-white shadow-2xl lg:shadow-sm transition-transform duration-200 ${
-            sidebarOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
-          }`}
-        >
-          <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
-            <span className="text-sm font-bold text-slate-900">القائمة الجانبية</span>
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(false)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
-              aria-label="إغلاق القائمة"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="p-3 space-y-4">
-            {sidebarGroups.map((group) => (
-              <div key={group.label}>
-                <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  {group.label}
-                </div>
-                <div className="space-y-0.5">
-                  {group.items.map((item) => {
-                    const active = activeNav === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => navigateToSection(item.target, item.id)}
-                        className={`w-full rounded-lg px-3 py-2 text-right text-xs font-semibold transition-colors ${
-                          active
-                            ? 'bg-[#133b6c] text-white shadow-sm'
-                            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        </aside>
-
-        <main className="min-w-0 flex-1 space-y-5" id="dashboard-section">
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <label className="text-xs font-semibold text-slate-700">
-              العضو الحالي (لإسناد الملفات)
-              <select
-                value={activeMemberId}
-                onChange={(event) => setActiveMember(event.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                <option value="">اختر العضو</option>
-                {TEAM_MEMBERS.map((member) => (
-                  <option key={member.id} value={member.id}>{member.name}</option>
-                ))}
-              </select>
-            </label>
-
-            <label className="text-xs font-semibold text-slate-700">
-              تصفية حسب العضو
-              <select
-                value={memberFilter}
-                onChange={(event) => { setMemberFilter(event.target.value); setPage(1); }}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                <option value="all">جميع الأعضاء</option>
-                <option value="unassigned">غير منسوبة</option>
-                {TEAM_MEMBERS.map((member) => (
-                  <option key={member.id} value={member.id}>{member.name}</option>
-                ))}
-              </select>
-            </label>
-
-            <label className="text-xs font-semibold text-slate-700">
-              مساحة المجموعة
-              <select
-                value={projectFilter}
-                onChange={(event) => { setProjectFilter(event.target.value); setPage(1); }}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                <option value="all">جميع المجموعات</option>
-                <option value="unassigned">بلا مجموعة</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>{project.name}</option>
-                ))}
-              </select>
-            </label>
-
-            <label className="text-xs font-semibold text-slate-700">
-              فترة المحاسبة (شهر)
-              <select
-                value={periodFilter}
-                onChange={(event) => { setPeriodFilter(event.target.value); setPage(1); }}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                <option value="all">جميع الفترات</option>
-                <option value="unassigned">بدون فترة</option>
-                {periods.map((period) => <option key={period} value={period}>{period}</option>)}
-              </select>
-            </label>
-
-            <label className="text-xs font-semibold text-slate-700">
-              مجموعة رفع الملفات
-              <select
-                value={uploadProjectId}
-                onChange={(event) => setUploadProjectId(event.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>{project.name}</option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <form onSubmit={handleAddProject} className="flex flex-wrap items-center gap-2">
-            <FolderPlus className="h-4 w-4 text-[#133b6c]" />
-            <input
-              value={newProjectName}
-              onChange={(event) => setNewProjectName(event.target.value)}
-              placeholder="اسم مساحة مجموعة جديدة"
-              className="min-w-56 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm"
-              aria-label="اسم المجموعة الجديدة"
-            />
-            <button
-              type="submit"
-              className="rounded-lg bg-[#133b6c] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0f2f57]"
-            >
-              إنشاء مجموعة
-            </button>
-            <span className="text-[11px] text-slate-500">
-              يتم توزيع الملفات حسب تاريخ الفاتورة، ويمكن تغيير الفترة عند تعديلها.
-            </span>
-          </form>
-
-          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
-            <Users className="ml-1 inline h-3.5 w-3.5 align-text-bottom" />
-            الملفات والعضويات محفوظة محلياً في هذا المتصفح. اختيار العضو ينظم الإسناد ويقيّد أزرار التعديل داخل الواجهة، لكنه ليس تسجيل دخول ولا يوفر حماية أمنية أو مزامنة بين الأجهزة.
-          </p>
-        </section>
-
-        <section className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4">
-          <h2 className="text-sm font-bold text-slate-900">مراجعة جودة البيانات الموجودة</h2>
-          <p className="mt-1 text-[11px] text-slate-600">
-            تُحسب هذه المؤشرات من جميع السجلات المحلية؛ لا تُنسب السجلات القديمة لعضو تلقائياً ولا تُحذف التكرارات.
-          </p>
-          <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4 lg:grid-cols-8">
-            {[
-              ['السجلات', qualitySummary.total],
-              ['تكرارات', qualitySummary.duplicates],
-              ['بلا عضو', qualitySummary.unassignedMember],
-              ['بلا مجموعة', qualitySummary.unassignedGroup],
-              ['بلا فترة', qualitySummary.unassignedPeriod],
-              ['بلا رقم فاتورة', qualitySummary.missingInvoiceNumber],
-              ['بلا تاريخ', qualitySummary.missingDate],
-              ['بلا مزود / إجمالي', qualitySummary.missingSupplier + qualitySummary.missingTotal],
-            ].map(([label, count]) => (
-              <div key={label} className="rounded-lg border border-white bg-white px-3 py-2">
-                <div className="text-slate-500">{label}</div>
-                <div className="mt-0.5 font-bold text-slate-900">{count}</div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section
-          id="archive-browser"
-          className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* Executive Deep-Navy Sidebar */}
+      <aside
+        className={`fixed lg:sticky top-0 right-0 z-50 lg:z-30 h-screen w-[276px] shrink-0 bg-[#0b1e36] text-slate-100 flex flex-col border-l border-slate-800/80 shadow-2xl lg:shadow-none transition-transform duration-200 ${
+          sidebarOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
+        }`}
+      >
+        {/* Brand Header */}
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-[#1e5ba6] text-white font-extrabold text-sm shadow-lg shadow-sky-950/50">
+              SIA
+            </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-900">أرشيف الفواتير والمستندات 2026</h2>
-              <p className="mt-1 text-[11px] text-slate-500">
-                اختر القسم والشهر، ثم ارفع المستندات وسندرجها في هذا القسم محلياً.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={archiveCategory === 'all'}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#133b6c] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0f2f57] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <UploadCloud className="h-3.5 w-3.5" />
-              رفع إلى القسم المحدد
-            </button>
-          </div>
-
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="text-xs font-semibold text-slate-700">
-              قسم الأرشيف
-              <select
-                value={archiveCategory}
-                onChange={(event) => {
-                  setArchiveCategory(event.target.value);
-                  setPage(1);
-                }}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                <option value="all">جميع أقسام الأرشيف</option>
-                <option value="unclassified">غير مصنف</option>
-                {ARCHIVE_CATEGORIES.map((category) => (
-                  <option key={category.id} value={category.id}>{category.label}</option>
-                ))}
-              </select>
-            </label>
-
-            <label className="text-xs font-semibold text-slate-700">
-              شهر 2026
-              <select
-                value={archiveMonth}
-                onChange={(event) => {
-                  setArchiveMonth(event.target.value);
-                  setPage(1);
-                }}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                <option value="all">جميع الأشهر</option>
-                {ARCHIVE_MONTHS.map(([month, folder]) => (
-                  <option key={month} value={month}>{folder} / {month}</option>
-                ))}
-              </select>
-            </label>
-
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-              <div className="text-slate-500">الموقع المنطقي للمستندات</div>
-              <div className="mt-1 break-all font-mono text-[11px] font-semibold text-slate-800" dir="ltr">
-                Saudi_Invoice_Archive_2026/
-                {archiveCategory === 'all'
-                  ? 'SELECT_CATEGORY'
-                  : `${archiveCategory}/2026/${
-                      archiveMonth === 'all'
-                        ? 'SELECT_MONTH'
-                        : ARCHIVE_MONTHS.find(([month]) => month === archiveMonth)?.[1] || 'SELECT_MONTH'
-                    }`}
+              <div className="text-sm font-extrabold tracking-tight text-white">
+                المدقق الذكي
+              </div>
+              <div className="text-[11px] text-sky-300/80 font-medium">
+                ZATCA &amp; Zakat Audit Suite
               </div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+            aria-label="إغلاق القائمة"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-            {ARCHIVE_CATEGORIES.map((category) => {
-              const count = documents.filter((doc) => {
-                if (doc.archiveCategory !== category.id) return false;
-                return archiveMonth === 'all' ||
-                  doc.archivePeriod === archiveMonth ||
-                  getAccountingPeriod(doc) === archiveMonth;
-              }).length;
-              return (
+        {/* Active Company Workspace Selector */}
+        <div className="px-4 py-3.5 border-b border-white/10 bg-white/[0.03]">
+          <div className="flex items-center justify-between text-[11px] text-sky-200/80 mb-1.5 font-semibold">
+            <span className="inline-flex items-center gap-1.5">
+              <Building2 className="h-3.5 w-3.5 text-sky-400" />
+              الشركة النشطة (للعمل عليها)
+            </span>
+            {activeMemberId && (
+              <span className="font-mono text-[10px] rounded-full bg-emerald-500/20 text-emerald-300 px-2 py-0.5">
+                {currentMemberDocCount} ملف
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <select
+              value={activeMemberId}
+              onChange={(event) => handleSelectCompany(event.target.value)}
+              aria-label="اختر الشركة النشطة"
+              className="flex-1 min-w-0 rounded-xl border border-white/15 bg-[#112a4b] px-3 py-2 text-xs font-semibold text-white focus:border-sky-400 focus:outline-none"
+            >
+              <option value="">— اختر الشركة للعمل عليها —</option>
+              {companies.map((member) => (
+                <option key={member.id} value={member.id}>
+                  {member.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setAddingProject((prev) => !prev)}
+              aria-label="إضافة مشروع جديد"
+              title="إضافة مشروع جديد"
+              className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border border-sky-400/35 bg-sky-500/20 text-sky-200 hover:bg-sky-500/35 hover:text-white transition-colors"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
+          {addingProject && (
+            <form onSubmit={handleCreateProject} className="mt-2 flex items-center gap-1.5">
+              <input
+                type="text"
+                value={newProjectName}
+                onChange={(e) => setNewProjectName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setAddingProject(false);
+                    setNewProjectName('');
+                  }
+                }}
+                placeholder="اسم المشروع / الشركة الجديدة..."
+                autoFocus
+                className="flex-1 min-w-0 rounded-lg border border-sky-400/40 bg-[#0b1e36] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 focus:border-sky-300 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-sky-500 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-sky-400 transition-colors shrink-0"
+              >
+                إضافة
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddingProject(false);
+                  setNewProjectName('');
+                }}
+                aria-label="إلغاء إضافة المشروع"
+                className="rounded-lg border border-white/15 px-1.5 py-1.5 text-slate-300 hover:bg-white/10 hover:text-white shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </form>
+          )}
+        </div>
+
+        {/* Scrollable Navigation + 12 Folders */}
+        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+          <div>
+            <div className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              التنقل الرئيسي
+            </div>
+            <div className="space-y-1">
+              {mainNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeNav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateToSection(item.target, item.id)}
+                    className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-right text-xs font-semibold transition-all ${
+                      active
+                        ? 'bg-gradient-to-l from-sky-500/25 to-sky-400/10 text-white ring-1 ring-sky-400/30 shadow-xs'
+                        : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                    }`}
+                  >
+                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-sky-300' : 'text-slate-400'}`} />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+
+              {/* Collapsible General Section: الأرشيف المالي */}
+              <div className="pt-1">
                 <button
-                  key={category.id}
                   type="button"
-                  onClick={() => {
-                    setArchiveCategory(category.id);
-                    setActiveNav(category.id);
-                    setPage(1);
-                    setPdfModalCategory(category);
-                  }}
-                  className={`rounded-lg border px-3 py-2 text-right text-[11px] font-semibold transition-colors ${
-                    archiveCategory === category.id
-                      ? 'border-[#133b6c] bg-sky-50 text-[#133b6c]'
-                      : 'border-slate-200 bg-white text-slate-600 hover:border-sky-300 hover:bg-sky-50'
+                  onClick={() => setArchiveNavOpen((prev) => !prev)}
+                  aria-expanded={archiveNavOpen}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-right text-xs font-semibold transition-all ${
+                    selectedFolderMeta || archiveNavOpen
+                      ? 'bg-gradient-to-l from-sky-500/20 to-sky-400/10 text-white ring-1 ring-sky-400/25'
+                      : 'text-slate-300 hover:bg-white/5 hover:text-white'
                   }`}
                 >
-                  <span className="block">{category.label}</span>
-                  <span className="mt-1 block font-mono text-slate-400">
-                    {count} مستند • عرض PDF
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <FolderOpen
+                      className={`h-4 w-4 shrink-0 ${
+                        selectedFolderMeta || archiveNavOpen ? 'text-sky-300' : 'text-slate-400'
+                      }`}
+                    />
+                    <span className="truncate">الأرشيف المالي</span>
                   </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-200 ${
+                      archiveNavOpen ? 'rotate-180 text-sky-300' : ''
+                    }`}
+                  />
                 </button>
-              );
-            })}
-          </div>
-        </section>
 
-        {/* Upload Dropzone Bar */}
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragActive(true);
-          }}
-          onDragLeave={() => setDragActive(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragActive(false);
-            handleImportFiles(e.dataTransfer.files);
-          }}
-          onClick={() => fileInputRef.current?.click()}
-          className={`cursor-pointer rounded-2xl border-2 border-dashed px-6 py-5 transition-all ${
-            dragActive
-              ? 'border-[#133b6c] bg-sky-50'
-              : 'border-slate-300 bg-white hover:border-[#133b6c]'
-          }`}
-        >
+                {archiveNavOpen && (
+                  <div className="mt-1 mr-3 pr-2 border-r border-white/10 space-y-0.5">
+                    {ARCHIVE_CATEGORIES.map((category) => {
+                      const active = activeNav === category.id;
+                      const folderCount = companyDocs.filter(
+                        (d) => d.archiveCategory === category.id
+                      ).length;
+                      return (
+                        <button
+                          key={category.id}
+                          type="button"
+                          onClick={() => navigateToSection(category.id, category.id)}
+                          className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-right text-[11.5px] font-medium transition-all ${
+                            active
+                              ? 'bg-sky-500/25 text-white ring-1 ring-sky-400/30 font-bold'
+                              : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                          }`}
+                        >
+                          <span className="truncate">{category.shortLabel}</span>
+                          <span
+                            className={`font-mono text-[10px] rounded-full px-1.5 py-0.5 shrink-0 ${
+                              active
+                                ? 'bg-sky-400/25 text-sky-100'
+                                : 'bg-white/5 text-slate-400'
+                            }`}
+                          >
+                            {folderCount}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Sidebar Footer */}
+        <div className="border-t border-white/10 px-4 py-3 text-[10.5px] text-slate-400 leading-relaxed">
+          <div className="flex items-center justify-between font-semibold text-slate-300 mb-0.5">
+            <span className="inline-flex items-center gap-1">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+              تخزين محلي آمن
+            </span>
+            <span className="font-mono text-[10px] text-slate-500">IndexedDB</span>
+          </div>
+          اختر الشركة لتنظيم الفواتير والأرشفة والنسخ الاحتياطي.
+        </div>
+      </aside>
+
+      {/* Main Content Workspace */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Sticky Executive Header */}
+        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+          <div className="mx-auto max-w-[1440px] px-4 sm:px-7 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                aria-label="فتح القائمة الجانبية"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
+                    مركز التدقيق المالي والأرشفة الرقمية
+                  </h1>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ring-1 ring-inset ${
+                      geminiActive
+                        ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                        : 'bg-amber-50 text-amber-800 ring-amber-600/20'
+                    }`}
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    {geminiActive
+                      ? `Gemini (${settings.geminiModel || 'gemini-3.5-flash-lite'})`
+                      : 'المعالج المحلي OCR'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  المنشأة: <strong className="text-slate-700">{effectiveSettings.companyName || 'المشروع العام'}</strong> · ضريبة القيمة المضافة <span className="font-mono">%{vatRatePct}</span> · التوافق مع ZATCA والزكاة
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openUploadPicker(selectedFolderMeta?.id || '')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f294a] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#173b69] shadow-sm transition-colors"
+              >
+                <UploadCloud className="h-4 w-4" />
+                استيراد فواتير
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                الفهرس Excel
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportPdf}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <FileDown className="h-4 w-4 text-[#0f294a]" />
+                تقرير PDF
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyMarkdown}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                title="نسخ التقرير بصيغة Markdown"
+              >
+                <Copy className="h-4 w-4 text-slate-500" />
+                نسخ MD
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                title="إعدادات التدقيق ومفتاح Gemini"
+              >
+                <Settings className="h-4 w-4 text-slate-600" />
+                <span className="hidden sm:inline">الإعدادات</span>
+              </button>
+
+              {currentMemberDocCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setResetConfirmOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-colors"
+                  title="حذف ملفات الشركة الحالية"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">حذف ملفات الشركة</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1440px] px-4 sm:px-7 py-6 space-y-6" id="dashboard-section">
           <input
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".pdf,.jpg,.jpeg,.png"
+            accept=".pdf,.jpg,.jpeg,.png,.webp"
             className="hidden"
             onChange={(e) => {
               handleImportFiles(e.target.files);
               e.target.value = '';
             }}
           />
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-[#133b6c]">
-                <UploadCloud className="h-6 w-6" />
+
+          {/* Live OCR/AI Progress Cards (visible across all views during import) */}
+          {processingList.length > 0 && (
+            <div className="rounded-2xl border border-sky-200 bg-sky-50/80 p-4 space-y-2.5 shadow-xs">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#0f294a]">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                جاري قراءة وتدقيق {processingList.length} ملف...
               </div>
-              <div>
-                <div className="text-sm font-bold text-slate-900">
-                  اسحب وأفلت ملفات الفواتير والإيصالات (PDF, JPG, PNG) أو اضغط للاختيار
-                </div>
-                <div className="text-xs text-slate-500 mt-0.5">
-                  يتم قراءة المستندات وحساب الضريبة وكشف التكرار تلقائياً وإدراج النتائج فوراً في
-                  التقرير أدناه.
-                </div>
-              </div>
-            </div>
-
-            <label
-              onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer shrink-0"
-            >
-              <input
-                type="checkbox"
-                checked={splitPdfPages}
-                onChange={(e) => setSplitPdfPages(e.target.checked)}
-                className="rounded border-slate-300 text-[#133b6c]"
-              />
-              فصل صفحات ملف PDF متعدد الفواتير (كل صفحة فاتورة مستقلة)
-            </label>
-          </div>
-        </div>
-
-        {/* Live Progress */}
-        {processingList.length > 0 && (
-          <div className="rounded-2xl border border-sky-200 bg-sky-50 p-4 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#133b6c]">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              جاري معالجة {processingList.length} ملف محلياً...
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {processingList.map((job) => (
-                <div key={job.key} className="rounded-xl bg-white border border-sky-100 p-2.5 text-xs">
-                  <div className="flex justify-between gap-2 font-semibold text-slate-800">
-                    <span className="truncate">{job.fileName}</span>
-                    <span className="font-mono text-[#133b6c]">{job.progress}%</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {processingList.map((job) => (
+                  <div key={job.key} className="rounded-xl bg-white border border-sky-100 p-3 text-xs shadow-2xs">
+                    <div className="flex justify-between gap-2 font-bold text-slate-800">
+                      <span className="truncate">{job.fileName}</span>
+                      <span className="font-mono text-[#0f294a]">{job.progress}%</span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        style={{ width: `${job.progress}%` }}
+                        className="h-full bg-[#0f294a] transition-all"
+                      />
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-500">{job.stage}</div>
                   </div>
-                  <div className="mt-1 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      style={{ width: `${job.progress}%` }}
-                      className="h-full bg-[#133b6c] transition-all"
-                    />
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-500">{job.stage}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Post-scan Archive Assignment Bar */}
-        {documents.length > 0 && (
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs text-emerald-950">
-              <FolderCheck className="h-4 w-4 text-emerald-700 shrink-0" />
-              <span>
-                {selectedDocIds.length > 0
-                  ? `تم تحديد ${selectedDocIds.length} فاتورة لإضافتها إلى الأرشيف:`
-                  : lastScannedDocIds.length > 0
-                  ? `تم فحص ${lastScannedDocIds.length} فاتورة جديدة — أضف نتائج الفحص إلى أحد أقسام الأرشيف:`
-                  : `أضف الفواتير الظاهرة (${displayedDocs.length}) إلى أحد أقسام الأرشيف:`}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={targetArchiveCategory}
-                onChange={(e) => setTargetArchiveCategory(e.target.value)}
-                className="rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-[#133b6c] focus:outline-none"
-              >
-                {ARCHIVE_CATEGORIES.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.label}
-                  </option>
                 ))}
-              </select>
+              </div>
+            </div>
+          )}
 
+          {activeNav === 'dashboard' && (
+            <>
+          {/* Primary Executive KPI Strip */}
+          <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold text-slate-500">إجمالي المصروفات المعتمدة (TTC)</span>
+                  <div className="mt-2 text-2xl font-extrabold text-slate-900 font-mono tracking-tight">
+                    {formatCurrency(summaryCards.totalExpensesTTC, currency)}
+                  </div>
+                </div>
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-[#0f294a]">
+                  <Receipt className="h-5 w-5" />
+                </div>
+              </div>
+              <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                <span>موثقة بضريبة: <strong className="text-slate-800 font-mono">{formatCurrency(finalSummary.expensesSupportedByTaxInvoices, currency)}</strong></span>
+                <span className="text-amber-700 font-mono">{formatCurrency(finalSummary.expensesSupportedOnlyByPosReceipts, currency)} POS</span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold text-slate-500">ضريبة القيمة المضافة المؤكدة (%{vatRatePct})</span>
+                  <div className="mt-2 text-2xl font-extrabold text-emerald-700 font-mono tracking-tight">
+                    {formatCurrency(summaryCards.totalVAT, currency)}
+                  </div>
+                </div>
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                  <ShieldCheck className="h-5 w-5" />
+                </div>
+              </div>
+              <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                <span>قبل الضريبة (HT): <strong className="text-slate-800 font-mono">{formatCurrency(summaryCards.totalAmountBeforeVatHT, currency)}</strong></span>
+                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">قابلة للاسترداد</span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold text-slate-500">حالة الامتثال والوثائق</span>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span className="text-2xl font-extrabold text-slate-900 font-mono">
+                      {summaryCards.completeTaxInvoices}
+                    </span>
+                    <span className="text-xs font-semibold text-emerald-700">فاتورة مكتملة</span>
+                  </div>
+                </div>
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+                  <FileCheck2 className="h-5 w-5" />
+                </div>
+              </div>
+              <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                <span className="text-amber-700 font-semibold">إيصالات ناقصة: <span className="font-mono">{summaryCards.incompleteReceipts}</span></span>
+                <span className="text-rose-700 font-semibold">مراجعة: <span className="font-mono">{summaryCards.needsReviewCount}</span></span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold text-slate-500">العمليات الفريدة والمكررات</span>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span className="text-2xl font-extrabold text-slate-900 font-mono">
+                      {summaryCards.uniqueTransactions}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-500">
+                      من أصل {summaryCards.totalImportedDocuments} ملف
+                    </span>
+                  </div>
+                </div>
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-50 text-purple-700">
+                  <Layers className="h-5 w-5" />
+                </div>
+              </div>
+              <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                <span className="text-purple-700 font-semibold">مكررة مستبعدة: <span className="font-mono">{summaryCards.duplicateDocuments}</span></span>
+                <span className="text-slate-500 font-mono">{summaryCards.taxInvoicesCount} فواتير + {summaryCards.posReceiptsCount} إيصالات</span>
+              </div>
+            </div>
+          </section>
+
+          {/* Hero Dropzone + 5-Stage Pipeline Stepper */}
+          <section className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 space-y-5">
+            {renderUploadDropzone(null)}
+
+            {/* 5-Stage Official Archiving Pipeline */}
+            <div className="pt-1">
+              <div className="flex items-center justify-between mb-2.5">
+                <span className="text-xs font-bold text-slate-700">
+                  مسار الأرشفة النظامي (5 مراحل)
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                {WORKFLOW_STAGES_GUIDE.map((stage) => {
+                  const stageMetric =
+                    stage.step === 1
+                      ? `${companyDocs.length} مستلم`
+                      : stage.step === 2
+                      ? `${companyDocs.filter((d) => d.auditStatus === AUDIT_STATUSES.COMPLETE).length} مكتمل`
+                      : stage.step === 3
+                      ? `${companyDocs.length} مسمّى قياسياً`
+                      : stage.step === 4
+                      ? `${companyDocs.filter((d) => Boolean(d.archiveCategory)).length} مصنّف`
+                      : `${companyDocs.filter((d) => Boolean(d.journalEntryNumber)).length} مقيد`;
+                  return (
+                    <div
+                      key={stage.step}
+                      className="relative rounded-xl border border-slate-200/80 bg-slate-50/60 px-3.5 py-2.5 hover:bg-white hover:shadow-xs transition-all"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#0f294a] text-[10px] font-bold text-white">
+                          {stage.step}
+                        </span>
+                        <span className="font-mono text-[10.5px] font-bold text-emerald-700">
+                          {stageMetric}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 text-xs font-bold text-slate-900">{stage.title}</div>
+                      <div className="mt-0.5 text-[11px] text-slate-500 leading-snug line-clamp-2">
+                        {stage.detail}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* Legacy Unassigned Files Notice & Active Company Isolation Banner */}
+          {activeMemberId && unassignedDocsCount > 0 && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="text-amber-950 font-semibold">
+                يوجد <strong className="font-mono">{unassignedDocsCount}</strong> ملف سابق غير منسوب لأي شركة. يمكنك ضمّها جميعاً إلى شركة{' '}
+                <strong>{activeCompanyText}</strong> أو تركها منفصلة.
+              </div>
               <button
                 type="button"
-                onClick={async () => {
-                  const targetIds =
-                    selectedDocIds.length > 0
-                      ? selectedDocIds
-                      : lastScannedDocIds.length > 0
-                      ? lastScannedDocIds
-                      : displayedDocs.map((d) => d.id);
-                  if (targetIds.length === 0) {
-                    addToast('لا توجد فواتير لإضافتها.', 'warning');
-                    return;
-                  }
-                  const catObj = ARCHIVE_CATEGORIES.find((c) => c.id === targetArchiveCategory);
-                  await assignDocumentsToArchive(
-                    targetIds,
-                    targetArchiveCategory,
-                    catObj?.label || targetArchiveCategory,
-                    archiveMonth === 'all' ? '' : archiveMonth
-                  );
-                  setSelectedDocIds([]);
-                  setLastScannedDocIds([]);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 shadow-xs"
+                onClick={claimAllUnassignedDocuments}
+                className="rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-amber-700 shadow-2xs transition-colors"
               >
-                <FolderCheck className="h-3.5 w-3.5" />
-                إضافة نتائج الفحص إلى القسم
+                نقل الملفات غير المصنفة إلى {activeCompanyText}
               </button>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* 8 Summary Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
-          {[
-            { label: 'إجمالي الملفات', val: summaryCards.totalImportedDocuments },
-            { label: 'العمليات الفريدة', val: summaryCards.uniqueTransactions },
-            { label: 'المكررة المستبعدة', val: summaryCards.duplicateDocuments, cls: 'text-purple-700' },
-            { label: 'إجمالي المصاريف (TTC)', val: formatCurrency(summaryCards.totalExpensesTTC, currency) },
-            { label: 'قبل الضريبة (HT)', val: formatCurrency(summaryCards.totalAmountBeforeVatHT, currency) },
-            { label: `الضريبة (%${vatRatePct})`, val: formatCurrency(summaryCards.totalVAT, currency) },
-            { label: 'فواتير مكتملة', val: summaryCards.completeTaxInvoices, cls: 'text-emerald-700' },
-            { label: 'إيصالات ناقصة', val: summaryCards.incompleteReceipts, cls: 'text-amber-700' },
-          ].map((c) => (
-            <div
-              key={c.label}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-2xs"
-            >
-              <div className="text-[11px] text-slate-500 truncate">{c.label}</div>
-              <div className={`text-sm font-bold mt-1 font-mono ${c.cls || 'text-slate-900'}`}>
-                {c.val}
+          {/* Post-scan Archive Assignment Bar */}
+          {companyDocs.length > 0 && (activeNav === 'dashboard' || activeNav === 'documents') && (
+            <section className="rounded-2xl border border-emerald-200/90 bg-gradient-to-l from-emerald-50 to-white px-5 py-3.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs font-semibold text-emerald-950">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-600 text-white shrink-0">
+                  <FolderCheck className="h-4 w-4" />
+                </div>
+                <span>
+                  {selectedDocIds.length > 0
+                    ? `تم تحديد ${selectedDocIds.length} مستند جاهز للأرشفة:`
+                    : lastScannedDocIds.length > 0
+                    ? `تم فحص ${lastScannedDocIds.length} مستند جديد — وجّه النتائج إلى مجلد الأرشيف المناسب:`
+                    : `تصنيف وأرشفة الفواتير الظاهرة (${displayedDocs.length}):`}
+                </span>
               </div>
-            </div>
-          ))}
-        </div>
-
-        {/* ===================================================================== */}
-        {/* MAIN REPORT SHEET (Matches the Reference PDF Layout & Styling) */}
-        {/* ===================================================================== */}
-        <div className="rounded-2xl border border-slate-200 bg-white shadow-sm p-5 sm:p-7 space-y-6">
-          {/* Report Header (Exact match to PDF top banner) */}
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#133b6c] pb-4">
-            <div>
-              <h1 className="text-xl sm:text-2xl font-extrabold text-[#133b6c]">
-                تقرير التدقيق المالي ومراجعة الفواتير
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                {settings.companyName || 'المشروع العام'} — المجموعة: {projectText} — العضو: {memberText} — الفترة: {periodText}
-              </p>
-            </div>
-
-            <div className="text-xs text-slate-700 space-y-1 text-left">
-              <div>
-                عدد الملفات المرفوعة:{' '}
-                <strong className="text-slate-900">{summaryCards.totalImportedDocuments} ملفاً</strong>
-              </div>
-              <div>
-                العمليات الفعلية المعتمدة:{' '}
-                <strong className="text-slate-900">
-                  {summaryCards.uniqueTransactions} عملية ({summaryCards.duplicateDocuments} مكررة
-                  مستبعدة)
-                </strong>
-              </div>
-            </div>
-          </div>
-
-          {/* Section 1 Heading & Filter Controls */}
-          <div id="invoice-register" className="scroll-mt-24 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-base font-bold text-[#133b6c]">
-                1. جدول مراجعة الوثائق والفواتير ({summaryCards.uniqueTransactions} عملية فعلية)
-              </h2>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search className="h-3.5 w-3.5 text-slate-400 absolute right-2.5 top-2" />
-                  <input
-                    type="text"
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                      setPage(1);
-                    }}
-                    placeholder="بحث بالمزود أو رقم الفاتورة..."
-                    className="w-52 rounded-lg border border-slate-200 pr-8 pl-2.5 py-1.5 text-xs focus:border-[#133b6c] focus:outline-none"
-                  />
+                <select
+                  value={targetArchiveCategory}
+                  onChange={(e) => setTargetArchiveCategory(e.target.value)}
+                  className="rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-[#0f294a] focus:outline-none"
+                >
+                  {ARCHIVE_CATEGORIES.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targetIds =
+                      selectedDocIds.length > 0
+                        ? selectedDocIds
+                        : lastScannedDocIds.length > 0
+                        ? lastScannedDocIds
+                        : displayedDocs.map((d) => d.id);
+                    if (targetIds.length === 0) {
+                      addToast('لا توجد فواتير لإضافتها.', 'warning');
+                      return;
+                    }
+                    const catObj = ARCHIVE_CATEGORIES.find((c) => c.id === targetArchiveCategory);
+                    await assignDocumentsToArchive(
+                      targetIds,
+                      targetArchiveCategory,
+                      catObj?.label || targetArchiveCategory,
+                      archiveMonth === 'all' ? '' : `${archiveYear}-${archiveMonth}`
+                    );
+                    setSelectedDocIds([]);
+                    setLastScannedDocIds([]);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 shadow-xs transition-colors"
+                >
+                  <FolderCheck className="h-3.5 w-3.5" />
+                  ترحيل إلى المجلد
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targetIds =
+                      selectedDocIds.length > 0
+                        ? selectedDocIds
+                        : lastScannedDocIds.length > 0
+                        ? lastScannedDocIds
+                        : displayedDocs.map((d) => d.id);
+                    if (targetIds.length === 0) {
+                      addToast('لا توجد فواتير لتصنيفها.', 'warning');
+                      return;
+                    }
+                    await autoClassifyArchiveDocuments(targetIds);
+                    setSelectedDocIds([]);
+                    setLastScannedDocIds([]);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-xs font-bold text-[#0f294a] hover:bg-sky-50 transition-colors"
+                  title="توزيع المشتريات وإيصالات المصروفات وإثباتات السداد والإشعارات تلقائياً"
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  توزيع ذكي تلقائي
+                </button>
+              </div>
+            </section>
+          )}
+
+          {activeNav === 'dashboard' && (
+            <section className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1 text-xs">
+                <div className="font-extrabold text-sm text-[#0f294a]">
+                  الحالة التنفيذية للتدقيق: <span className="font-semibold text-slate-700">{finalSummary.completionStatus}</span>
+                </div>
+                <p className="text-slate-500">
+                  استخدم القائمة الجانبية للتنقل بين لوحة التدقيق، سجل المتابعة والفواتير، والتناقضات والمكررات.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigateToSection('invoice-register', 'documents')}
+                  className="rounded-xl bg-[#0f294a] px-4 py-2 text-xs font-bold text-white hover:bg-[#173b69] transition-colors"
+                >
+                  عرض سجل الفواتير ({summaryCards.uniqueTransactions})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateToSection('discrepancies-section', 'discrepancies')}
+                  className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100 transition-colors"
+                >
+                  التناقضات ({diagnosticBullets.length})
+                </button>
+              </div>
+            </section>
+          )}
+            </>
+          )}
+
+          {/* Dedicated Simple Archive Section View (upload & save only, no tax/audit calculations) */}
+          {selectedFolderMeta && (
+            <section className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#0f294a] font-mono text-sm font-extrabold text-white">
+                    {selectedFolderMeta.code}
+                  </div>
+                  <div>
+                    <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                      {selectedFolderMeta.shortLabel}
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {selectedFolderMeta.description} · حفظ مباشر للملفات في الأرشيف المالي ({archivedFolderDocs.length} ملف محفوظ)
+                    </p>
+                    <div className="mt-1.5 font-mono text-[11px] font-bold text-[#0f294a]" dir="ltr">
+                      {buildArchiveFolderPath(
+                        {
+                          archiveCategory: selectedFolderMeta.id,
+                          accountingPeriod: `${archiveYear}-${archiveMonth === 'all' ? '00' : archiveMonth}`,
+                        },
+                        effectiveSettings
+                      )}
+                    </div>
+                  </div>
                 </div>
 
-                {[
-                  { id: 'UNIQUE', label: `العمليات الفريدة (${uniqueDocs.length})` },
-                  { id: 'COMPLETE', label: `المكتملة (${summaryCards.completeTaxInvoices})` },
-                  { id: 'INCOMPLETE', label: `الناقصة (${summaryCards.incompleteReceipts})` },
-                  { id: 'NEEDS REVIEW', label: `تحتاج مراجعة (${summaryCards.needsReviewCount})` },
-                  { id: 'DUPLICATE', label: `المكررة المستبعدة (${duplicateDocs.length})` },
-                  { id: 'ALL', label: `الكل (${scopedDocs.length})` },
-                ].map((tab) => (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
-                    key={tab.id}
                     type="button"
-                    onClick={() => {
-                      setViewMode(tab.id);
+                    onClick={() => openUploadPicker(selectedFolderMeta.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f294a] px-4 py-2 text-xs font-bold text-white hover:bg-[#173b69] shadow-xs"
+                  >
+                    <UploadCloud className="h-3.5 w-3.5" />
+                    رفع وحفظ ملفات
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPdfModalCategory(selectedFolderMeta)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-bold text-[#0f294a] hover:bg-sky-100"
+                  >
+                    <FileDown className="h-3.5 w-3.5" />
+                    عرض وتنزيل PDF للقسم
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+                <label className="text-xs font-semibold text-slate-600">
+                  السنة المالية
+                  <select
+                    value={archiveYear}
+                    onChange={(event) => {
+                      setArchiveYear(event.target.value);
                       setPage(1);
                     }}
-                    className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-                      viewMode === tab.id
-                        ? 'bg-[#133b6c] text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs font-semibold"
                   >
-                    {tab.label}
-                  </button>
-                ))}
+                    {availableArchiveYears.map((yr) => (
+                      <option key={yr} value={yr}>{yr}</option>
+                    ))}
+                  </select>
+                </label>
 
-                {currentMemberDocCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setResetConfirmOpen(true)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                <label className="text-xs font-semibold text-slate-600">
+                  الشهر
+                  <select
+                    value={archiveMonth}
+                    onChange={(event) => {
+                      setArchiveMonth(event.target.value);
+                      setPage(1);
+                    }}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs font-semibold"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    حذف ملفاتي
-                  </button>
-                )}
+                    <option value="all">جميع الأشهر</option>
+                    {ARCHIVE_MONTHS.map(([month, label]) => (
+                      <option key={month} value={month}>{label} ({archiveYear}-{month})</option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2 flex flex-col justify-center">
+                  <div className="text-[11px] text-slate-500">الملفات المحفوظة في القسم</div>
+                  <div className="mt-0.5 text-sm font-extrabold font-mono text-[#0f294a]">
+                    {archivedFolderDocs.length} ملف
+                  </div>
+                </div>
               </div>
-            </div>
 
-            {/* Exact 9-Column Table + Actions */}
-            <div className="overflow-x-auto border border-slate-300 rounded-lg">
-              <table className="w-full text-right text-xs border-collapse">
-                <thead>
-                  <tr className="bg-[#133b6c] text-white text-[11px]">
-                    <th className="px-2 py-3 font-semibold border-l border-slate-500/40 text-center w-9">
-                      <input
-                        type="checkbox"
-                        aria-label="تحديد الكل"
-                        checked={
-                          paginatedDocs.length > 0 &&
-                          paginatedDocs.every((d) => selectedDocIds.includes(d.id))
-                        }
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedDocIds((prev) =>
-                              Array.from(new Set([...prev, ...paginatedDocs.map((d) => d.id)]))
-                            );
-                          } else {
-                            const pageIds = new Set(paginatedDocs.map((d) => d.id));
-                            setSelectedDocIds((prev) => prev.filter((id) => !pageIds.has(id)));
-                          }
-                        }}
-                        className="rounded border-slate-300"
-                      />
-                    </th>
-                    <th className="px-2.5 py-3 font-semibold border-l border-slate-500/40 text-center w-10">
-                      #
-                    </th>
-                    <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      اسم الملف / المرجع
-                    </th>
-                    <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('date')}
-                        className="inline-flex items-center gap-1"
-                      >
-                        التاريخ والوقت
-                        <SortIcon field="date" sortField={sortField} sortDir={sortDir} />
-                      </button>
-                    </th>
-                    <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('supplierName')}
-                        className="inline-flex items-center gap-1"
-                      >
-                        المزود
-                        <SortIcon field="supplierName" sortField={sortField} sortDir={sortDir} />
-                      </button>
-                    </th>
-                    <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      الرقم الضريبي
-                    </th>
-                    <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      المبلغ قبل الضريبة (HT)
-                    </th>
-                    <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      الضريبة ({vatRatePct}% VAT)
-                    </th>
-                    <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('totalTTC')}
-                        className="inline-flex items-center gap-1"
-                      >
-                        المجموع الكلي (TTC)
-                        <SortIcon field="totalTTC" sortField={sortField} sortDir={sortDir} />
-                      </button>
-                    </th>
-                    <th className="px-3 py-3 font-semibold border-l border-slate-500/40">
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('auditStatus')}
-                        className="inline-flex items-center gap-1"
-                      >
-                        طريقة الخلاص والحالة
-                        <SortIcon field="auditStatus" sortField={sortField} sortDir={sortDir} />
-                      </button>
-                    </th>
-                    <th className="px-2.5 py-3 font-semibold text-center">إجراءات</th>
-                  </tr>
-                </thead>
+              {/* Direct Multi-File Upload & Save Zone (no OCR or calculations) */}
+              {renderUploadDropzone(selectedFolderMeta)}
 
-                <tbody className="divide-y divide-slate-200">
-                  {paginatedDocs.length === 0 ? (
-                    <tr>
-                      <td colSpan={11} className="px-4 py-12 text-center text-slate-400">
-                        {scopedDocs.length === 0
-                          ? 'لم يتم رفع أي فواتير بعد. اسحب الفواتير أو الإيصالات أعلاه لبدء التدقيق المالي التلقائي.'
-                          : 'لا توجد مستندات مطابقة للبحث أو التصفية.'}
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedDocs.map((doc, idx) => {
-                      const rowNum = (safePage - 1) * pageSize + idx + 1;
-                      const isDup = doc.auditStatus === AUDIT_STATUSES.DUPLICATE;
-                      const canManage = Boolean(activeMemberId && doc.uploadedBy === activeMemberId);
+              {/* Saved Files List for this Section */}
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    الملفات المحفوظة في «{selectedFolderMeta.shortLabel}» ({archivedFolderDocs.length})
+                  </h3>
+                  <div className="relative">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute right-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="بحث باسم الملف..."
+                      className="w-56 rounded-xl border border-slate-200 bg-slate-50 pr-8 pl-3 py-1.5 text-xs focus:bg-white focus:border-[#0f294a] focus:outline-none"
+                    />
+                  </div>
+                </div>
 
-                      return (
-                        <tr
-                          key={doc.id}
-                          className={
-                            isDup
-                              ? 'bg-purple-50/70 hover:bg-purple-50'
-                              : idx % 2 === 0
-                              ? 'bg-white hover:bg-slate-50'
-                              : 'bg-slate-50/60 hover:bg-slate-100/70'
-                          }
-                        >
-                          <td className="px-2 py-2.5 text-center border-l border-slate-200">
-                            <input
-                              type="checkbox"
-                              aria-label={`تحديد ${doc.fileName}`}
-                              checked={selectedDocIds.includes(doc.id)}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setSelectedDocIds((prev) => [...prev, doc.id]);
-                                } else {
-                                  setSelectedDocIds((prev) => prev.filter((id) => id !== doc.id));
-                                }
-                              }}
-                              className="rounded border-slate-300 text-[#133b6c]"
-                            />
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-right border-collapse">
+                    <thead>
+                      <tr className="bg-[#0f294a] text-white text-[11px] font-bold">
+                        <th className="px-3 py-2.5 border-l border-white/15 text-center w-12">#</th>
+                        <th className="px-3 py-2.5 border-l border-white/15">اسم الملف المحفوظ</th>
+                        <th className="px-3 py-2.5 border-l border-white/15">الشركة / المشروع</th>
+                        <th className="px-3 py-2.5 border-l border-white/15 whitespace-nowrap">تاريخ الحفظ</th>
+                        <th className="px-3 py-2.5 text-center whitespace-nowrap">إجراءات</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {archivedFolderDocs.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                            لا توجد ملفات محفوظة في هذا القسم بعد. اسحب الملفات أعلاه أو اضغط «رفع وحفظ ملفات» لحفظها مباشرة.
                           </td>
-                          <td className="px-2.5 py-2.5 text-center font-semibold text-slate-700 border-l border-slate-200">
-                            {rowNum}
-                          </td>
-
-                          <td className="px-3 py-2.5 border-l border-slate-200">
-                            <div className="font-bold text-slate-900 max-w-[190px] truncate" dir="ltr">
-                              {doc.fileName}
-                            </div>
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              {translateDocTypeAr(doc.documentType)}{' '}
-                              {doc.invoiceNumber
-                                ? doc.invoiceNumber
-                                : doc.approvalCode
-                                ? `موافقة ${doc.approvalCode}`
-                                : 'بدون رقم'}
-                            </div>
-                            <div className="mt-1 text-[10px] text-slate-500">
-                              {getTeamMemberName(doc.uploadedBy)} ·{' '}
-                              {projects.find((project) => project.id === doc.projectId)?.name || 'بلا مجموعة'} ·{' '}
-                              {getAccountingPeriod(doc) || 'بلا فترة'}
-                            </div>
-                            {isDup && doc.duplicateOfRef && (
-                              <div className="text-[10px] font-semibold text-purple-700 mt-0.5">
-                                مطابق للأصل: {doc.duplicateOfRef}
+                        </tr>
+                      ) : (
+                        archivedFolderDocs.map((doc, idx) => (
+                          <tr key={doc.id} className="bg-white hover:bg-sky-50/40 transition-colors">
+                            <td className="px-3 py-2.5 text-center font-mono text-slate-500 border-l border-slate-100">
+                              {idx + 1}
+                            </td>
+                            <td className="px-3 py-2.5 border-l border-slate-100">
+                              <div className="font-bold text-slate-900 truncate max-w-[340px]" dir="ltr">
+                                {doc.fileName}
                               </div>
-                            )}
-                          </td>
-
-                          <td className="px-3 py-2.5 border-l border-slate-200 whitespace-nowrap font-mono">
-                            {doc.date ? (
-                              <div>
-                                <div className="text-slate-800">{formatDateDdMmYyyy(doc.date)}</div>
-                                {doc.time && (
-                                  <div className="text-[11px] text-slate-500">{doc.time}</div>
-                                )}
+                              <div className="text-[10.5px] text-slate-500 font-mono">
+                                {doc.fileSize ? `${Math.max(1, Math.round(doc.fileSize / 1024))} KB` : ''}
                               </div>
-                            ) : (
-                              <span className="text-amber-700">غير محدد</span>
-                            )}
-                          </td>
-
-                          <td className="px-3 py-2.5 border-l border-slate-200 max-w-[190px]">
-                            <div className="text-slate-800 font-medium">
-                              {formatField(doc.supplierName, 'غير محدد')}
-                            </div>
-                          </td>
-
-                          <td className="px-3 py-2.5 border-l border-slate-200 font-mono whitespace-nowrap">
-                            {doc.supplierVat ? (
-                              <span className="text-slate-800">{doc.supplierVat}</span>
-                            ) : (
-                              <span className="text-slate-500 font-sans">غير مذكور</span>
-                            )}
-                          </td>
-
-                          <td className="px-3 py-2.5 border-l border-slate-200 whitespace-nowrap font-mono">
-                            {doc.amountHT !== null && doc.amountHT !== undefined ? (
-                              <span className="text-slate-800">
-                                {formatNumber(doc.amountHT)} {currency}
-                              </span>
-                            ) : (
-                              <span className="text-slate-500 font-sans">غير محدد</span>
-                            )}
-                          </td>
-
-                          <td className="px-3 py-2.5 border-l border-slate-200 whitespace-nowrap font-mono">
-                            {doc.vatAmount !== null && doc.vatAmount !== undefined ? (
-                              <span className="text-slate-800">
-                                {formatNumber(doc.vatAmount)} {currency}
-                              </span>
-                            ) : (
-                              <span className="text-slate-500 font-sans">غير محدد</span>
-                            )}
-                          </td>
-
-                          <td className="px-3 py-2.5 border-l border-slate-200 whitespace-nowrap font-mono font-bold">
-                            {doc.totalTTC !== null && doc.totalTTC !== undefined ? (
-                              <span className={isDup ? 'line-through text-purple-700' : 'text-slate-900'}>
-                                {formatNumber(doc.totalTTC)} {currency}
-                              </span>
-                            ) : (
-                              <span className="text-rose-700 font-sans">غير محدد</span>
-                            )}
-                          </td>
-
-                          <td className="px-3 py-2.5 border-l border-slate-200">
-                            <div className="text-slate-800">
-                              {formatField(doc.paymentMethod, 'غير محدد')}
-                            </div>
-                            <div className="mt-0.5">
-                              <AuditStatusText doc={doc} />
-                            </div>
-                          </td>
-
-                          <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => setPreviewDoc(doc)}
-                                className="rounded p-1 text-slate-500 hover:bg-sky-50 hover:text-[#133b6c]"
-                                title="عرض الملف الأصلي"
-                              >
-                                <Eye className="h-3.5 w-3.5" />
-                              </button>
-                              {!doc.uploadedBy && activeMemberId && (
+                            </td>
+                            <td className="px-3 py-2.5 border-l border-slate-100 text-slate-700 font-semibold">
+                              {getTeamMemberName(doc.uploadedBy)}
+                            </td>
+                            <td className="px-3 py-2.5 border-l border-slate-100 font-mono text-slate-600 whitespace-nowrap">
+                              {formatDateDdMmYyyy(doc.date || (doc.createdAt || '').slice(0, 10))}
+                            </td>
+                            <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-50 border border-slate-200/80 p-0.5">
                                 <button
                                   type="button"
-                                  onClick={() => claimDocument(doc.id)}
-                                  className="rounded px-1.5 py-1 text-[10px] font-semibold text-sky-700 hover:bg-sky-50"
-                                  title="إسناد المستند القديم إلى العضو الحالي"
+                                  onClick={() => setPreviewDoc(doc)}
+                                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-white hover:text-[#0f294a] hover:shadow-2xs transition-all"
+                                  title="عرض الملف"
                                 >
-                                  إسناد لي
+                                  <Eye className="h-3.5 w-3.5" />
+                                  <span>عرض</span>
                                 </button>
-                              )}
-                              {canManage && (
                                 <button
                                   type="button"
-                                  onClick={() => setEditDoc(doc)}
-                                  className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                                  title="تعديل"
+                                  onClick={async () => {
+                                    const ok = await downloadOriginalDocumentFile(doc);
+                                    if (ok) {
+                                      addToast(`تم تنزيل الملف: ${ok}`, 'success');
+                                    } else {
+                                      addToast('تعذر العثور على نسخة الملف الأصلية محلياً.', 'warning');
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-white hover:shadow-2xs transition-all"
+                                  title="تنزيل الملف"
                                 >
-                                  <Pencil className="h-3.5 w-3.5" />
+                                  <Download className="h-3.5 w-3.5" />
+                                  <span>تنزيل</span>
                                 </button>
-                              )}
-                              {canManage && doc.auditStatus !== AUDIT_STATUSES.COMPLETE && !isDup && (
-                                <button
-                                  type="button"
-                                  onClick={() => markDocumentVerified(doc.id)}
-                                  className="rounded p-1 text-emerald-600 hover:bg-emerald-50"
-                                  title="اعتماد كمكتملة"
-                                >
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                              {canManage && (
                                 <button
                                   type="button"
                                   onClick={() => setDeleteTarget(doc)}
-                                  className="rounded p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                                  title="حذف"
+                                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold text-rose-600 hover:bg-rose-50 transition-all"
+                                  title="حذف الملف"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
+                                  <span>حذف</span>
                                 </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-
-                {/* Table Footer Totals Row (exact match to reference PDF) */}
-                {scopedDocs.length > 0 && (
-                  <tfoot>
-                    <tr className="bg-[#e8edf5] font-bold text-slate-900 border-t-2 border-slate-300 text-xs">
-                      <td colSpan={6} className="px-3 py-3 border-l border-slate-300">
-                        المجموع الصافي للمصاريف الفعلية ({summaryCards.uniqueTransactions} عملية
-                        فريدة بعد استبعاد التكرار)
-                      </td>
-                      <td className="px-3 py-3 border-l border-slate-300 font-mono whitespace-nowrap">
-                        {formatNumber(summaryCards.totalAmountBeforeVatHT)} {currency}*
-                      </td>
-                      <td className="px-3 py-3 border-l border-slate-300 font-mono whitespace-nowrap">
-                        {formatNumber(summaryCards.totalVAT)} {currency}*
-                      </td>
-                      <td className="px-3 py-3 border-l border-slate-300 font-mono whitespace-nowrap">
-                        {formatNumber(summaryCards.totalExpensesTTC)} {currency}
-                      </td>
-                      <td colSpan={2} className="px-3 py-3 text-[11px] font-semibold">
-                        {summaryCards.taxInvoicesCount} فواتير + {summaryCards.posReceiptsCount}{' '}
-                        إيصالات
-                      </td>
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
-            </div>
-
-            {/* Footnote matching PDF */}
-            {scopedDocs.length > 0 && (
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                * ملاحظة: مبالغ (HT) والضريبة (VAT) في الإجمالي تمثل الفواتير التي تتضمن تفصيل
-                الضريبة فقط ({formatCurrency(finalSummary.taxInvoicesWithVatTTC, currency)})
-                {finalSummary.expensesSupportedOnlyByPosReceipts > 0
-                  ? `، نظراً لعدم تفصيل الضريبة في إيصالات نقاط البيع/مدى (${formatCurrency(
-                      finalSummary.expensesSupportedOnlyByPosReceipts,
-                      currency
-                    )}).`
-                  : '.'}
-              </p>
-            )}
-
-            {/* Pagination */}
-            {displayedDocs.length > pageSize && (
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-slate-600">
-                <div className="flex items-center gap-2">
-                  <span>عرض في الصفحة:</span>
-                  <select
-                    value={pageSize}
-                    onChange={(e) => {
-                      setPageSize(Number(e.target.value));
-                      setPage(1);
-                    }}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs bg-white"
-                  >
-                    {[10, 20, 30, 50].map((n) => (
-                      <option key={n} value={n}>
-                        {n}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span>
-                    صفحة {safePage} من {totalPages}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={safePage <= 1}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className="rounded-lg border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    السابق
-                  </button>
-                  <button
-                    type="button"
-                    disabled={safePage >= totalPages}
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    className="rounded-lg border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    التالي
-                  </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-            )}
-          </div>
+            </section>
+          )}
 
-          {/* Section 2: قائمة التناقضات والوثائق الناقصة */}
-          <div id="discrepancies-section" className="scroll-mt-24 space-y-2.5 pt-2">
-            <h2 className="text-base font-bold text-[#133b6c]">
-              2. قائمة التناقضات والوثائق الناقصة (Discrepancies & Missing Documents)
-            </h2>
-
-            {diagnosticBullets.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                {scopedDocs.length === 0
-                  ? 'ستظهر هنا قائمة التناقضات والفواتير المكررة والنواقص فور استيراد المستندات.'
-                  : 'لا توجد تناقضات أو ملفات مكررة أو نواقص في المستندات المرفوعة.'}
-              </p>
-            ) : (
-              <ul className="list-disc pr-5 space-y-2 text-xs text-slate-800 leading-relaxed">
-                {diagnosticBullets.map((item) => (
-                  <li key={item.id}>
-                    <strong className="text-slate-950">{item.title}</strong> {item.body}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          {/* Section 3: ملخص التدقيق */}
-          <div id="audit-summary-section" className="scroll-mt-24 space-y-2.5 pt-2">
-            <h2 className="text-base font-bold text-[#133b6c]">
-              3. ملخص التدقيق (Audit Summary)
-            </h2>
-
-            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-2.5 text-xs text-slate-800 leading-relaxed">
-              <p>
-                <strong className="text-slate-950">ملخص الأرقام المعتمدة:</strong> إجمالي الوثائق
-                المراجعة{' '}
-                <strong>
-                  {finalSummary.totalImportedFiles} ملفاً ({finalSummary.uniqueTransactions} عملية
-                  فريدة + {finalSummary.duplicateFilesExcluded} مكررة)
-                </strong>
-                . إجمالي المصروفات الكلي (TTC){' '}
-                <strong>{formatCurrency(finalSummary.totalNetExpenses, currency)}</strong> (منها{' '}
-                <strong>
-                  {formatCurrency(finalSummary.expensesSupportedByTaxInvoices, currency)}
-                </strong>{' '}
-                موثقة بفواتير ضريبية تشمل ضريبة مؤكدة{' '}
-                <strong>{formatCurrency(finalSummary.totalVerifiedVAT, currency)}</strong>، و
-                <strong>
-                  {formatCurrency(finalSummary.expensesSupportedOnlyByPosReceipts, currency)}
-                </strong>{' '}
-                بإيصالات نقاط بيع فقط غير مؤهلة لاسترداد الضريبة). حالة المستندات:{' '}
-                <strong>
-                  {finalSummary.completeInvoicesCount} مكتملة، {finalSummary.incompleteDocumentsCount}{' '}
-                  ناقصة، {finalSummary.needsReviewCount} تحتاج مراجعة
-                </strong>
-                .
-              </p>
-
-              <p>
-                <strong className="text-slate-950">حالة الاكتمال:</strong>{' '}
-                {finalSummary.completionStatus}
-              </p>
-
-              {finalSummary.confirmationQuestions.length > 0 && (
-                <p>
-                  <strong className="text-slate-950">نقاط للتوضيح:</strong>{' '}
-                  {finalSummary.confirmationQuestions
-                    .map((q, idx) => `(${idx + 1}) ${q}`)
-                    .join(' ')}
+          {/* INVOICE REGISTER VIEW (for 'documents' audit tab only) */}
+          {activeNav === 'documents' && (
+          <div className="rounded-2xl bg-white shadow-xs ring-1 ring-slate-900/5 p-5 sm:p-7 space-y-6">
+            {/* Sheet Banner */}
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
+              <div>
+                <h2 className="text-lg sm:text-xl font-extrabold text-[#0f294a]">
+                  تقرير التدقيق المالي وسجل متابعة الفواتير
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  {effectiveSettings.companyName || 'المشروع العام'} · الشركة: {activeCompanyText} · الفترة: {periodText}
                 </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-1.5">
+                  الملفات المرفوعة: <strong className="font-mono text-slate-900">{summaryCards.totalImportedDocuments}</strong>
+                </div>
+                <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-1.5">
+                  المعتمدة الفريدة: <strong className="font-mono text-emerald-700">{summaryCards.uniqueTransactions}</strong>{' '}
+                  <span className="text-purple-700">({summaryCards.duplicateDocuments} مكررة)</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 1: Table & Filter Tabs */}
+            <div id="invoice-register" className="scroll-mt-24 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  1. جدول مراجعة الوثائق والفواتير ({summaryCards.uniqueTransactions} عملية فعلية)
+                </h3>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute right-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={(e) => {
+                        setSearch(e.target.value);
+                        setPage(1);
+                      }}
+                      placeholder="بحث بالمزود، الرقم، القيد، PO..."
+                      className="w-56 rounded-xl border border-slate-200 bg-slate-50/60 pr-8 pl-3 py-1.5 text-xs focus:border-[#0f294a] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
+                    {[
+                      { id: 'UNIQUE', label: `الفريدة (${uniqueDocs.length})` },
+                      { id: 'COMPLETE', label: `مكتملة (${summaryCards.completeTaxInvoices})` },
+                      { id: 'INCOMPLETE', label: `ناقصة (${summaryCards.incompleteReceipts})` },
+                      { id: 'NEEDS REVIEW', label: `مراجعة (${summaryCards.needsReviewCount})` },
+                      { id: 'DUPLICATE', label: `مكررة (${duplicateDocs.length})` },
+                      { id: 'ALL', label: `الكل (${scopedDocs.length})` },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setViewMode(tab.id);
+                          setPage(1);
+                        }}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all ${
+                          viewMode === tab.id
+                            ? 'bg-white text-[#0f294a] shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200/90">
+                <table className="w-full text-right text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-[#0f294a] text-white text-[11px]">
+                      <th className="px-2.5 py-3 text-center w-9 border-l border-white/10">
+                        <input
+                          type="checkbox"
+                          aria-label="تحديد الكل"
+                          checked={
+                            paginatedDocs.length > 0 &&
+                            paginatedDocs.every((d) => selectedDocIds.includes(d.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedDocIds((prev) =>
+                                Array.from(new Set([...prev, ...paginatedDocs.map((d) => d.id)]))
+                              );
+                            } else {
+                              const pageIds = new Set(paginatedDocs.map((d) => d.id));
+                              setSelectedDocIds((prev) => prev.filter((id) => !pageIds.has(id)));
+                            }
+                          }}
+                          className="rounded border-slate-400"
+                        />
+                      </th>
+                      <th className="px-2.5 py-3 text-center w-10 border-l border-white/10">#</th>
+                      <th className="px-3.5 py-3 border-l border-white/10">
+                        الملف / الاسم القياسي / الأرشفة
+                      </th>
+                      <th className="px-3 py-3 border-l border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('date')}
+                          className="inline-flex items-center gap-1 font-bold"
+                        >
+                          التاريخ والوقت
+                          <SortIcon field="date" sortField={sortField} sortDir={sortDir} />
+                        </button>
+                      </th>
+                      <th className="px-3 py-3 border-l border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('supplierName')}
+                          className="inline-flex items-center gap-1 font-bold"
+                        >
+                          المزود
+                          <SortIcon field="supplierName" sortField={sortField} sortDir={sortDir} />
+                        </button>
+                      </th>
+                      <th className="px-3 py-3 border-l border-white/10">الرقم الضريبي</th>
+                      <th className="px-3 py-3 border-l border-white/10">الرقم الضريبي للمؤسسة</th>
+                      <th className="px-3 py-3 border-l border-white/10">قبل الضريبة (HT)</th>
+                      <th className="px-3 py-3 border-l border-white/10">الضريبة ({vatRatePct}%)</th>
+                      <th className="px-3 py-3 border-l border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('totalTTC')}
+                          className="inline-flex items-center gap-1 font-bold"
+                        >
+                          المجموع (TTC)
+                          <SortIcon field="totalTTC" sortField={sortField} sortDir={sortDir} />
+                        </button>
+                      </th>
+                      <th className="px-3 py-3 border-l border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('auditStatus')}
+                          className="inline-flex items-center gap-1 font-bold"
+                        >
+                          السداد والحالة
+                          <SortIcon field="auditStatus" sortField={sortField} sortDir={sortDir} />
+                        </button>
+                      </th>
+                      <th className="px-2.5 py-3 text-center">إجراءات</th>
+                    </tr>
+                  </thead>
+
+                  <tbody className="divide-y divide-slate-100">
+                    {paginatedDocs.length === 0 ? (
+                      <tr>
+                        <td colSpan={12} className="px-4 py-14 text-center text-slate-400">
+                          {scopedDocs.length === 0
+                            ? 'لم يتم استيراد أي فواتير بعد. اسحب الفواتير أو الإيصالات أعلاه لبدء التدقيق والأرشفة.'
+                            : 'لا توجد مستندات مطابقة للبحث أو التصفية الحالية.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      paginatedDocs.map((doc, idx) => {
+                        const rowNum = (safePage - 1) * pageSize + idx + 1;
+                        const isDup = doc.auditStatus === AUDIT_STATUSES.DUPLICATE;
+                        const stdFileName = buildStandardArchiveFileName(doc, effectiveSettings);
+
+                        return (
+                          <tr
+                            key={doc.id}
+                            className={`transition-colors ${
+                              isDup
+                                ? 'bg-purple-50/50 hover:bg-purple-50/80'
+                                : 'bg-white hover:bg-sky-50/40'
+                            }`}
+                          >
+                            <td className="px-2.5 py-3 text-center border-l border-slate-100">
+                              <input
+                                type="checkbox"
+                                aria-label={`تحديد ${doc.fileName}`}
+                                checked={selectedDocIds.includes(doc.id)}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedDocIds((prev) => [...prev, doc.id]);
+                                  } else {
+                                    setSelectedDocIds((prev) => prev.filter((id) => id !== doc.id));
+                                  }
+                                }}
+                                className="rounded border-slate-300 text-[#0f294a]"
+                              />
+                            </td>
+                            <td className="px-2.5 py-3 text-center font-mono font-bold text-slate-500 border-l border-slate-100">
+                              {rowNum}
+                            </td>
+
+                            <td className="px-3.5 py-3 border-l border-slate-100">
+                              <div className="font-bold text-slate-900 max-w-[220px] truncate" dir="ltr">
+                                {doc.fileName}
+                              </div>
+                              <div
+                                className="mt-0.5 max-w-[235px] truncate font-mono text-[10px] text-sky-700"
+                                dir="ltr"
+                                title={stdFileName}
+                              >
+                                {stdFileName}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-1">
+                                {translateDocTypeAr(doc.documentType)}{' '}
+                                <span className="font-mono font-semibold text-slate-700">
+                                  {doc.invoiceNumber
+                                    ? doc.invoiceNumber
+                                    : doc.approvalCode
+                                    ? `#${doc.approvalCode}`
+                                    : 'بدون رقم'}
+                                </span>
+                              </div>
+                              {doc.description && (
+                                <div className="mt-0.5 max-w-[235px] truncate text-[10.5px] text-slate-600" title={doc.description}>
+                                  {doc.description}
+                                </div>
+                              )}
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px]">
+                                <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-600">
+                                  {getTeamMemberName(doc.uploadedBy)}
+                                </span>
+                                <span className="rounded-md bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-800">
+                                  {getArchiveFolderMeta(doc.archiveCategory)?.shortLabel || 'غير مصنف'}
+                                </span>
+                                <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono font-semibold text-emerald-700">
+                                  حفظ {getDocumentRetention(doc).years}س
+                                </span>
+                                {doc.journalEntryNumber && (
+                                  <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 font-mono font-semibold text-indigo-700">
+                                    قيد: {doc.journalEntryNumber}
+                                  </span>
+                                )}
+                                {doc.poNumber && (
+                                  <span className="rounded-md bg-amber-50 px-1.5 py-0.5 font-mono font-semibold text-amber-800">
+                                    PO: {doc.poNumber}
+                                  </span>
+                                )}
+                              </div>
+                              {isDup && doc.duplicateOfRef && (
+                                <div className="text-[10px] font-bold text-purple-700 mt-1">
+                                  مطابق للأصل: {doc.duplicateOfRef}
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-3 border-l border-slate-100 whitespace-nowrap font-mono">
+                              {doc.date ? (
+                                <div>
+                                  <div className="text-slate-800 font-semibold">{formatDateDdMmYyyy(doc.date)}</div>
+                                  {doc.time && (
+                                    <div className="text-[11px] text-slate-400">{doc.time}</div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-amber-700 font-sans font-semibold">غير محدد</span>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-3 border-l border-slate-100 max-w-[180px]">
+                              <div className="text-slate-800 font-semibold leading-snug">
+                                {formatField(doc.supplierName, 'غير محدد')}
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3 border-l border-slate-100 font-mono whitespace-nowrap text-[11.5px]">
+                              {doc.supplierVat ? (
+                                <span className="text-slate-800 font-medium">{doc.supplierVat}</span>
+                              ) : (
+                                <span className="text-slate-400 font-sans">غير مذكور</span>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-3 border-l border-slate-100 font-mono whitespace-nowrap text-[11.5px] font-semibold text-[#0f294a]">
+                              {DEFAULT_ESTABLISHMENT_VAT}
+                            </td>
+
+                            <td className="px-3 py-3 border-l border-slate-100 whitespace-nowrap font-mono">
+                              {doc.amountHT !== null && doc.amountHT !== undefined ? (
+                                <span className="text-slate-700">
+                                  {formatNumber(doc.amountHT)} {currency}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 font-sans">—</span>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-3 border-l border-slate-100 whitespace-nowrap font-mono">
+                              {doc.vatAmount !== null && doc.vatAmount !== undefined ? (
+                                <span className="text-emerald-700 font-semibold">
+                                  {formatNumber(doc.vatAmount)} {currency}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 font-sans">—</span>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-3 border-l border-slate-100 whitespace-nowrap font-mono font-bold">
+                              {doc.totalTTC !== null && doc.totalTTC !== undefined ? (
+                                <span className={isDup ? 'line-through text-purple-700' : 'text-slate-900'}>
+                                  {formatNumber(doc.totalTTC)} {currency}
+                                </span>
+                              ) : (
+                                <span className="text-rose-700 font-sans">غير محدد</span>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-3 border-l border-slate-100">
+                              <div className="text-slate-700 font-medium mb-1">
+                                {formatField(doc.paymentMethod, 'غير محدد')}
+                              </div>
+                              <AuditStatusText doc={doc} />
+                            </td>
+
+                            <td className="px-2.5 py-3 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-50 border border-slate-200/80 p-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewDoc(doc)}
+                                  className="rounded-md p-1.5 text-slate-600 hover:bg-white hover:text-[#0f294a] hover:shadow-2xs transition-all"
+                                  title="عرض الملف الأصلي"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const savedName = await downloadDocumentWithStandardName(doc, effectiveSettings);
+                                    if (savedName) {
+                                      addToast(`تم تنزيل الملف بالاسم القياسي: ${savedName}`, 'success');
+                                    } else {
+                                      addToast('تعذر العثور على نسخة الملف الأصلية محلياً.', 'warning');
+                                    }
+                                  }}
+                                  className="rounded-md p-1.5 text-slate-600 hover:bg-white hover:text-emerald-700 hover:shadow-2xs transition-all"
+                                  title="تنزيل بالتسمية القياسية"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                </button>
+                                {!doc.uploadedBy && activeMemberId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => claimDocument(doc.id)}
+                                    className="rounded-md px-1.5 py-1 text-[10px] font-bold text-sky-700 hover:bg-white"
+                                    title="إسناد المستند إلى الشركة الحالية"
+                                  >
+                                    إسناد لي
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setEditDoc(doc)}
+                                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold text-[#0f294a] hover:bg-white hover:shadow-2xs transition-all"
+                                  title="تعديل جميع بيانات الفاتورة"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                  <span>تعديل</span>
+                                </button>
+                                {doc.auditStatus !== AUDIT_STATUSES.COMPLETE && !isDup && (
+                                  <button
+                                    type="button"
+                                    onClick={() => markDocumentVerified(doc.id)}
+                                    className="rounded-md p-1.5 text-emerald-600 hover:bg-white hover:shadow-2xs transition-all"
+                                    title="اعتماد كمكتملة"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTarget(doc)}
+                                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold text-rose-600 hover:bg-rose-50 transition-all"
+                                  title="حذف الفاتورة"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <span>حذف</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+
+                  {scopedDocs.length > 0 && (
+                    <tfoot>
+                      <tr className="bg-slate-50 font-extrabold text-slate-900 border-t-2 border-slate-200 text-xs">
+                        <td colSpan={7} className="px-4 py-3.5 border-l border-slate-200">
+                          المجموع الصافي للمصاريف الفعلية ({summaryCards.uniqueTransactions} عملية فريدة بعد استبعاد التكرار)
+                        </td>
+                        <td className="px-3 py-3.5 border-l border-slate-200 font-mono whitespace-nowrap">
+                          {formatNumber(summaryCards.totalAmountBeforeVatHT)} {currency}*
+                        </td>
+                        <td className="px-3 py-3.5 border-l border-slate-200 font-mono whitespace-nowrap text-emerald-700">
+                          {formatNumber(summaryCards.totalVAT)} {currency}*
+                        </td>
+                        <td className="px-3 py-3.5 border-l border-slate-200 font-mono whitespace-nowrap text-[#0f294a]">
+                          {formatNumber(summaryCards.totalExpensesTTC)} {currency}
+                        </td>
+                        <td colSpan={2} className="px-3 py-3.5 text-[11px] font-semibold text-slate-600">
+                          {summaryCards.taxInvoicesCount} فواتير + {summaryCards.posReceiptsCount} إيصالات
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+
+              {scopedDocs.length > 0 && (
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  * ملاحظة: مبالغ (HT) والضريبة (VAT) تمثل الفواتير التي تتضمن تفصيل الضريبة فقط ({formatCurrency(finalSummary.taxInvoicesWithVatTTC, currency)})
+                  {finalSummary.expensesSupportedOnlyByPosReceipts > 0
+                    ? `، نظراً لعدم تفصيل الضريبة في إيصالات نقاط البيع/مدى (${formatCurrency(
+                        finalSummary.expensesSupportedOnlyByPosReceipts,
+                        currency
+                      )}).`
+                    : '.'}
+                </p>
+              )}
+
+              {displayedDocs.length > pageSize && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-slate-600">
+                  <div className="flex items-center gap-2">
+                    <span>عرض في الصفحة:</span>
+                    <select
+                      value={pageSize}
+                      onChange={(e) => {
+                        setPageSize(Number(e.target.value));
+                        setPage(1);
+                      }}
+                      className="rounded-lg border border-slate-200 px-2 py-1 text-xs bg-white"
+                    >
+                      {[10, 20, 30, 50].map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span>
+                      صفحة <strong className="font-mono">{safePage}</strong> من{' '}
+                      <strong className="font-mono">{totalPages}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="rounded-lg border border-slate-200 px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      السابق
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      className="rounded-lg border border-slate-200 px-3 py-1 font-semibold hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      التالي
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </div>
-        </div>
+          )}
+
+          {/* DISCREPANCIES & DUPLICATES SECTION (Only when selected) */}
+          {activeNav === 'discrepancies' && (
+          <div className="rounded-2xl bg-white shadow-xs ring-1 ring-slate-900/5 p-5 sm:p-7 space-y-6">
+              <div id="discrepancies-section" className="scroll-mt-24 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                  <div>
+                    <h2 className="text-lg font-extrabold text-[#0f294a]">
+                      قائمة التناقضات والوثائق الناقصة والمكررة (Discrepancies &amp; Duplicates)
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-1">
+                      مراجعة إيصالات نقاط البيع التي تفتقر لفاتورة ضريبية، المبالغ غير المتطابقة، والتكرارات المكتشفة.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="rounded-full bg-amber-50 px-3 py-1 font-bold text-amber-800">
+                      ملاحظات: {diagnosticBullets.length}
+                    </span>
+                    <span className="rounded-full bg-purple-50 px-3 py-1 font-bold text-purple-700">
+                      مكررات: {duplicateDocs.length}
+                    </span>
+                  </div>
+                </div>
+
+                {diagnosticBullets.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-500">
+                    {scopedDocs.length === 0
+                      ? 'ستظهر هنا التناقضات والفواتير المكررة والنواقص فور استيراد المستندات.'
+                      : 'لا توجد تناقضات أو ملفات مكررة أو نواقص في المستندات المرفوعة.'}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {diagnosticBullets.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-amber-200/80 bg-amber-50/40 px-4 py-3 text-xs text-slate-800 leading-relaxed"
+                      >
+                        <strong className="text-slate-950 block mb-0.5">{item.title}</strong>
+                        <span className="text-slate-600">{item.body}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {duplicateDocs.length > 0 && (
+                  <div className="pt-4 border-t border-slate-200 space-y-3">
+                    <h3 className="text-sm font-extrabold text-purple-900">
+                      المستندات المكررة المستبعدة من الإجمالي ({duplicateDocs.length})
+                    </h3>
+                    <div className="overflow-x-auto rounded-xl border border-purple-200">
+                      <table className="w-full text-right text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-purple-900 text-white text-[11px]">
+                            <th className="px-3 py-2.5">اسم الملف</th>
+                            <th className="px-3 py-2.5">التاريخ</th>
+                            <th className="px-3 py-2.5">المزود</th>
+                            <th className="px-3 py-2.5">الإجمالي (TTC)</th>
+                            <th className="px-3 py-2.5">المرجع المطابق</th>
+                            <th className="px-3 py-2.5 text-center">إجراء</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-purple-100 bg-purple-50/30">
+                          {duplicateDocs.map((dup) => (
+                              <tr key={dup.id}>
+                                <td className="px-3 py-2.5 font-bold text-slate-900" dir="ltr">{dup.fileName}</td>
+                                <td className="px-3 py-2.5 font-mono">{dup.date || '—'}</td>
+                                <td className="px-3 py-2.5">{dup.supplierName || '—'}</td>
+                                <td className="px-3 py-2.5 font-mono font-bold">
+                                  {dup.totalTTC !== null && dup.totalTTC !== undefined
+                                    ? formatCurrency(dup.totalTTC, currency)
+                                    : '—'}
+                                </td>
+                                <td className="px-3 py-2.5 text-purple-800 font-semibold">{dup.duplicateOfRef || '—'}</td>
+                                <td className="px-3 py-2.5 text-center space-x-1 space-x-reverse">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewDoc(dup)}
+                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                  >
+                                    معاينة
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => clearDuplicateFlag(dup.id)}
+                                    className="rounded-lg border border-purple-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-purple-700 hover:bg-purple-50"
+                                  >
+                                    استعادة
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTarget(dup)}
+                                    className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
+                                  >
+                                    حذف
+                                  </button>
+                                </td>
+                              </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+          </div>
+          )}
         </main>
       </div>
 
+      {/* Modals */}
       <DocumentPreviewModal
         doc={previewDoc}
         currency={currency}
         onClose={() => setPreviewDoc(null)}
-        onEdit={
-          activeMemberId && previewDoc?.uploadedBy === activeMemberId
-            ? (doc) => setEditDoc(doc)
-            : undefined
-        }
+        onEdit={(doc) => setEditDoc(doc)}
       />
 
       <InvoiceEditModal
         doc={editDoc}
         projects={projects}
-        vatRate={settings.vatRate ?? 0.15}
+        companies={companies}
+        settings={effectiveSettings}
+        vatRate={effectiveSettings.vatRate ?? 0.15}
         onClose={() => setEditDoc(null)}
         onSave={updateDocument}
         onMarkVerified={markDocumentVerified}
@@ -1535,17 +2053,17 @@ export function AuditWorkspacePage() {
         category={pdfModalCategory}
         docs={
           pdfModalCategory
-            ? documents.filter((d) => {
+            ? companyDocs.filter((d) => {
                 if (d.archiveCategory !== pdfModalCategory.id) return false;
                 return (
-                  archiveMonth === 'all' ||
-                  d.archivePeriod === archiveMonth ||
-                  getAccountingPeriod(d) === archiveMonth
+                  archivePeriodFilter === 'all' ||
+                  d.archivePeriod === archivePeriodFilter ||
+                  getAccountingPeriod(d) === archivePeriodFilter
                 );
               })
             : []
         }
-        settings={settings}
+        settings={effectiveSettings}
         onClose={() => setPdfModalCategory(null)}
       />
 
@@ -1563,9 +2081,9 @@ export function AuditWorkspacePage() {
 
       <ConfirmModal
         open={resetConfirmOpen}
-        title="حذف ملفات العضو الحالي"
-        message={`هل تريد حذف جميع الملفات المرفوعة بواسطة ${getTeamMemberName(activeMemberId)} (${currentMemberDocCount} ملف)؟ تبقى ملفات بقية الأعضاء محفوظة.`}
-        confirmLabel="نعم، حذف ملفاتي"
+        title="حذف ملفات الشركة الحالية"
+        message={`هل تريد حذف جميع الملفات المسجلة تحت شركة ${getTeamMemberName(activeMemberId)} (${currentMemberDocCount} ملف)؟ تبقى ملفات بقية الشركات محفوظة.`}
+        confirmLabel="نعم، حذف ملفات الشركة"
         onCancel={() => setResetConfirmOpen(false)}
         onConfirm={async () => {
           await clearCurrentMemberDocuments();
