@@ -27,6 +27,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Tag,
   Trash2,
   UploadCloud,
   Wand2,
@@ -40,6 +41,7 @@ import {
   OFFICIAL_ARCHIVE_FOLDERS,
   WORKFLOW_STAGES_GUIDE,
 } from '../constants/archivePolicy';
+import { AssetTagStudio } from '../components/AssetTagStudio';
 import { CategoryPdfModal } from '../components/CategoryPdfModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
@@ -521,7 +523,8 @@ export function AuditWorkspacePage() {
     } else if (
       navId === 'dashboard' ||
       navId === 'documents' ||
-      navId === 'discrepancies'
+      navId === 'discrepancies' ||
+      navId === 'asset-tag'
     ) {
       setArchiveCategory('all');
     }
@@ -532,6 +535,7 @@ export function AuditWorkspacePage() {
     { id: 'dashboard', label: 'لوحة التدقيق والتقارير', target: 'dashboard-section', icon: BarChart3 },
     { id: 'documents', label: 'سجل المتابعة والفواتير', target: 'invoice-register', icon: Receipt },
     { id: 'discrepancies', label: 'التناقضات والمكررات', target: 'discrepancies-section', icon: AlertTriangle },
+    { id: 'asset-tag', label: 'بطاقة الأصول والباركود', target: 'asset-tag-section', icon: Tag },
   ];
 
   const renderUploadDropzone = (targetFolder = null) => (
@@ -1244,10 +1248,25 @@ export function AuditWorkspacePage() {
                 >
                   التناقضات ({diagnosticBullets.length})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => navigateToSection('asset-tag-section', 'asset-tag')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2 text-xs font-bold text-[#084089] hover:bg-sky-100 transition-colors"
+                >
+                  <Tag className="h-3.5 w-3.5" />
+                  إنشاء بطاقة أصل (PDF / PNG)
+                </button>
               </div>
             </section>
           )}
             </>
+          )}
+
+          {activeNav === 'asset-tag' && (
+            <AssetTagStudio
+              activeCompanyName={activeMemberId ? getTeamMemberName(activeMemberId) : ''}
+              onToast={addToast}
+            />
           )}
 
           {/* Dedicated Simple Archive Section View (upload & save only, no tax/audit calculations) */}
