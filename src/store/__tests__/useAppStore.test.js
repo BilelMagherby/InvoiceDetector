@@ -208,4 +208,32 @@ describe('Member-owned invoice actions', () => {
     const dup = useAppStore.getState().addCompanyProject('Natheel Khaleej');
     expect(dup).toBeNull();
   });
+
+  it('saves designed asset tags and uploaded asset-tag files under asset-tags category cleanly', async () => {
+    useAppStore.setState({ activeMemberId: 'natheel-khaleej', documents: [] });
+    const saved = await useAppStore.getState().addDocumentsBatch([
+      {
+        fileBlob: new Blob(['tag-png'], { type: 'image/png' }),
+        docInput: {
+          fileName: 'asset-tag-NT-001.png',
+          fileType: 'image/png',
+          fileSize: 120,
+          archiveCategory: 'asset-tags',
+          archiveOnly: true,
+          assetTagData: {
+            assetCode: 'NT-001',
+            description: 'Split A/C',
+            department: 'Administration',
+            acquisitionDate: '2026-12-10',
+            companyTitle: 'Natheelco',
+          },
+        },
+      },
+    ]);
+
+    expect(saved).toHaveLength(1);
+    expect(saved[0].archiveCategory).toBe('asset-tags');
+    expect(saved[0].archiveOnly).toBe(true);
+    expect(saved[0].assetTagData?.assetCode).toBe('NT-001');
+  });
 });

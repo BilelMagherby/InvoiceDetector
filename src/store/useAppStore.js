@@ -94,6 +94,7 @@ function buildNewDocumentRecord(docInput, activeMemberId) {
     archiveCategory: initialCategory,
     archivePeriod: docInput.archivePeriod || '',
     archiveOnly: Boolean(docInput.archiveOnly),
+    assetTagData: docInput.assetTagData || null,
     uploadedBy,
     accountingPeriod: docInput.accountingPeriod || getAccountingPeriod(docInput),
     fileName: docInput.fileName,

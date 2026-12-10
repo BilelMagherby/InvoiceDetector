@@ -228,6 +228,18 @@ async function renderExportCanvas(tagData) {
   return canvas;
 }
 
+export async function renderAssetTagPngBlob(tagData = {}) {
+  const canvas = await renderExportCanvas(tagData);
+  const fileName = `${buildSafeBaseFileName(tagData)}.png`;
+  const blob = await new Promise((resolve, reject) => {
+    canvas.toBlob((outBlob) => {
+      if (outBlob) resolve(outBlob);
+      else reject(new Error('تعذر تحويل البطاقة إلى صورة.'));
+    }, 'image/png');
+  });
+  return { blob, fileName };
+}
+
 export async function exportAssetTagPng(tagData = {}) {
   const canvas = await renderExportCanvas(tagData);
   const dataUrl = canvas.toDataURL('image/png');

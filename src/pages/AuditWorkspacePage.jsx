@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ASSET_TAG_CATEGORY_ID,
   buildArchiveFolderPath,
   buildStandardArchiveFileName,
   getArchiveFolderMeta,
@@ -224,11 +225,26 @@ export function AuditWorkspacePage() {
 
   const scopedDocs = useMemo(
     () =>
-      filterWorkspaceDocuments(companyDocs, {
-        archiveCategory,
-        archiveMonth: archivePeriodFilter,
-      }),
-    [companyDocs, archiveCategory, archivePeriodFilter]
+      filterWorkspaceDocuments(
+        companyDocs.filter((d) =>
+          selectedFolderMeta ? true : d.archiveCategory !== ASSET_TAG_CATEGORY_ID
+        ),
+        {
+          archiveCategory,
+          archiveMonth: archivePeriodFilter,
+        }
+      ),
+    [companyDocs, selectedFolderMeta, archiveCategory, archivePeriodFilter]
+  );
+
+  const assetTagDocs = useMemo(
+    () => companyDocs.filter((d) => d.archiveCategory === ASSET_TAG_CATEGORY_ID),
+    [companyDocs]
+  );
+
+  const nonAssetTagDocs = useMemo(
+    () => companyDocs.filter((d) => d.archiveCategory !== ASSET_TAG_CATEGORY_ID),
+    [companyDocs]
   );
 
   const overview = useMemo(
@@ -334,6 +350,44 @@ export function AuditWorkspacePage() {
     } else {
       setSortField(field);
       setSortDir('asc');
+    }
+  };
+
+  const handleSaveDesignedAssetTag = async ({ blob, fileName, tagData }) => {
+    if (!activeMemberId) {
+      addToast('اختر الشركة التي تعمل عليها أولاً من القائمة الجانبية.', 'warning');
+      return;
+    }
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const docDate =
+      /^\d{4}-\d{2}-\d{2}$/.test(String(tagData.acquisitionDate || '').trim())
+        ? tagData.acquisitionDate.trim()
+        : todayIso;
+    const saved = await addDocumentsBatch([
+      {
+        fileBlob: blob,
+        docInput: {
+          uploadedBy: activeMemberId,
+          projectId: projects[0]?.id || 'default',
+          fileName,
+          fileType: 'image/png',
+          fileSize: blob?.size || 0,
+          date: docDate,
+          accountingPeriod: docDate.slice(0, 7),
+          archiveCategory: ASSET_TAG_CATEGORY_ID,
+          archiveOnly: true,
+          assetTagData: tagData,
+          documentType: 'Asset Tag',
+          description: tagData.description || tagData.assetCode || '',
+          extractionMethod: 'بطاقة أصل مصممة',
+          amountHT: null,
+          vatAmount: null,
+          totalTTC: null,
+        },
+      },
+    ]);
+    if (saved.length > 0) {
+      addToast(`تم حفظ بطاقة الأصل "${fileName}" في سجل الشركة بنجاح.`, 'success');
     }
   };
 
@@ -765,7 +819,12 @@ export function AuditWorkspacePage() {
                     }`}
                   >
                     <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-sky-300' : 'text-slate-400'}`} />
-                    <span className="truncate">{item.label}</span>
+                    <span className="truncate flex-1">{item.label}</span>
+                    {item.id === 'asset-tag' && assetTagDocs.length > 0 && (
+                      <span className="font-mono text-[10px] rounded-full bg-white/10 text-sky-200 px-1.5 py-0.5 shrink-0">
+                        {assetTagDocs.length}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -889,7 +948,12 @@ export function AuditWorkspacePage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => openUploadPicker(selectedFolderMeta?.id || '')}
+                onClick={() =>
+                  openUploadPicker(
+                    selectedFolderMeta?.id ||
+                      (activeNav === 'asset-tag' ? ASSET_TAG_CATEGORY_ID : '')
+                  )
+                }
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f294a] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#173b69] shadow-sm transition-colors"
               >
                 <UploadCloud className="h-4 w-4" />
@@ -1087,16 +1151,16 @@ export function AuditWorkspacePage() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                 {WORKFLOW_STAGES_GUIDE.map((stage) => {
-                  const stageMetric =
+                    const stageMetric =
                     stage.step === 1
-                      ? `${companyDocs.length} مستلم`
+                      ? `${nonAssetTagDocs.length} مستلم`
                       : stage.step === 2
-                      ? `${companyDocs.filter((d) => d.auditStatus === AUDIT_STATUSES.COMPLETE).length} مكتمل`
+                      ? `${nonAssetTagDocs.filter((d) => d.auditStatus === AUDIT_STATUSES.COMPLETE).length} مكتمل`
                       : stage.step === 3
-                      ? `${companyDocs.length} مسمّى قياسياً`
+                      ? `${nonAssetTagDocs.length} مسمّى قياسياً`
                       : stage.step === 4
-                      ? `${companyDocs.filter((d) => Boolean(d.archiveCategory)).length} مصنّف`
-                      : `${companyDocs.filter((d) => Boolean(d.journalEntryNumber)).length} مقيد`;
+                      ? `${nonAssetTagDocs.filter((d) => Boolean(d.archiveCategory)).length} مصنّف`
+                      : `${nonAssetTagDocs.filter((d) => Boolean(d.journalEntryNumber)).length} مقيد`;
                   return (
                     <div
                       key={stage.step}
@@ -1139,7 +1203,7 @@ export function AuditWorkspacePage() {
           )}
 
           {/* Post-scan Archive Assignment Bar */}
-          {companyDocs.length > 0 && (activeNav === 'dashboard' || activeNav === 'documents') && (
+          {nonAssetTagDocs.length > 0 && (activeNav === 'dashboard' || activeNav === 'documents') && (
             <section className="rounded-2xl border border-emerald-200/90 bg-gradient-to-l from-emerald-50 to-white px-5 py-3.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 text-xs font-semibold text-emerald-950">
                 <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-600 text-white shrink-0">
@@ -1264,7 +1328,13 @@ export function AuditWorkspacePage() {
 
           {activeNav === 'asset-tag' && (
             <AssetTagStudio
+              activeMemberId={activeMemberId}
               activeCompanyName={activeMemberId ? getTeamMemberName(activeMemberId) : ''}
+              savedDocs={assetTagDocs}
+              onSaveTagFile={handleSaveDesignedAssetTag}
+              onUploadFiles={(files) => handleImportFiles(files, ASSET_TAG_CATEGORY_ID)}
+              onPreviewDoc={setPreviewDoc}
+              onDeleteDoc={setDeleteTarget}
               onToast={addToast}
             />
           )}

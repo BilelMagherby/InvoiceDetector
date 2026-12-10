@@ -128,10 +128,13 @@ export const LEGACY_ARCHIVE_ID_MAP = {
   '99_EXCEPTIONS': '12_مستندات_مؤيدة_أخرى',
 };
 
+export const ASSET_TAG_CATEGORY_ID = 'asset-tags';
+
 const VALID_FOLDER_IDS = new Set(OFFICIAL_ARCHIVE_FOLDERS.map((f) => f.id));
 
 export function normalizeArchiveCategoryId(categoryId = '') {
   if (!categoryId) return '';
+  if (categoryId === ASSET_TAG_CATEGORY_ID) return ASSET_TAG_CATEGORY_ID;
   if (VALID_FOLDER_IDS.has(categoryId)) return categoryId;
   return LEGACY_ARCHIVE_ID_MAP[categoryId] || '';
 }
