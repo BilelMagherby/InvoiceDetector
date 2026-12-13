@@ -288,6 +288,73 @@ export async function exportFinancialAuditPdf({ overview, settings }) {
   pdf.save(`financial-audit-report-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
+export async function exportHumanResourcesPdf({ records = [], companyName = 'المشروع العام' }) {
+  const rowsHtml = records
+    .map((record, index) => `
+      <tr style="background:${index % 2 === 0 ? '#ffffff' : '#f8fafc'};">
+        <td style="text-align:center;">${index + 1}</td>
+        <td style="font-weight:700;">${escapeHtml(record.fullName)}</td>
+        <td style="font-family:monospace;">${escapeHtml(record.residenceNumber)}</td>
+        <td style="font-family:monospace;">${escapeHtml(record.contractNumber)}</td>
+        <td>${escapeHtml(record.nationality || '—')}</td>
+        <td style="text-align:center;">${escapeHtml(record.qiwaRegistered)}</td>
+        <td style="text-align:center;">${escapeHtml(record.saudiSocialInsurance)}</td>
+        <td style="text-align:center;font-weight:700;">${escapeHtml(record.contractType)}</td>
+      </tr>
+    `)
+    .join('');
+
+  const html = `<!doctype html>
+  <html dir="rtl" lang="ar">
+    <head>
+      <meta charset="utf-8" />
+      <style>
+        * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; }
+        body { margin: 0; padding: 28px 34px; background: #ffffff; color: #0f172a; width: 1120px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th { background: #133b6c; color: #ffffff; padding: 10px 8px; text-align: right; border: 1px solid #1e4b85; }
+        td { padding: 9px 8px; border: 1px solid #cbd5e1; vertical-align: middle; }
+      </style>
+    </head>
+    <body>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2.5px solid #133b6c;padding-bottom:12px;margin-bottom:16px;">
+        <div>
+          <div style="font-size:22px;font-weight:800;color:#133b6c;">تقرير الموارد البشرية</div>
+          <div style="font-size:13px;color:#475569;margin-top:5px;">${escapeHtml(companyName)}</div>
+        </div>
+        <div style="font-size:11px;color:#334155;text-align:left;line-height:1.7;">
+          <div>تاريخ التقرير: <strong>${escapeHtml(formatDateDdMmYyyy(new Date().toISOString().slice(0, 10)))}</strong></div>
+          <div>عدد الموظفين: <strong>${records.length}</strong></div>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:42px;text-align:center;">#</th>
+            <th>الإسم واللقب</th>
+            <th>رقم الإقامة</th>
+            <th>رقم العقد</th>
+            <th>الجنسية</th>
+            <th style="text-align:center;">مسجل في قوى</th>
+            <th style="text-align:center;">الضمان الاجتماعي بالسعودية</th>
+            <th style="text-align:center;">نوع العقد</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml || '<tr><td colspan="8" style="text-align:center;padding:24px;color:#64748b;">لا توجد سجلات موظفين</td></tr>'}
+        </tbody>
+      </table>
+    </body>
+  </html>`;
+
+  const pdf = await renderHtmlToJsPdf(html);
+  const safeCompanyName = String(companyName)
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '-')
+    .replace(/\s+/g, '-')
+    .slice(0, 50);
+  pdf.save(`human-resources-${safeCompanyName || 'report'}-${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
 export async function generateCategoryPdfBlob({ categoryId, categoryLabel, overview, settings }) {
   const sampleDoc = overview?.uniqueDocs?.[0] || { archiveCategory: categoryId };
   const folderPath = buildArchiveFolderPath({ ...sampleDoc, archiveCategory: categoryId }, settings);

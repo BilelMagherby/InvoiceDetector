@@ -30,6 +30,7 @@ import {
   Tag,
   Trash2,
   UploadCloud,
+  Users,
   Wand2,
   X,
 } from 'lucide-react';
@@ -67,7 +68,7 @@ import {
   downloadOriginalDocumentFile,
   exportArchiveIndexExcel,
 } from '../exports/indexExport';
-import { exportFinancialAuditPdf } from '../exports/pdfReport';
+import { exportFinancialAuditPdf, exportHumanResourcesPdf } from '../exports/pdfReport';
 import { useAppStore } from '../store/useAppStore';
 import {
   formatCurrency,
@@ -176,6 +177,23 @@ export function AuditWorkspacePage() {
   const [addingProject, setAddingProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
   const [archiveNavOpen, setArchiveNavOpen] = useState(false);
+  const [hrRecords, setHrRecords] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('hr_records_v1') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
+  const [hrForm, setHrForm] = useState({
+    residenceNumber: '',
+    contractNumber: '',
+    nationality: '',
+    fullName: '',
+    qiwaRegistered: 'نعم',
+    saudiSocialInsurance: 'نعم',
+    contractType: 'عامل',
+  });
 
   const currency = settings.currency || 'ر.س';
   const vatRatePct = ((settings.vatRate ?? 0.15) * 100).toFixed(0);
@@ -565,6 +583,69 @@ export function AuditWorkspacePage() {
   const activeCompanyText = activeMemberId
     ? getTeamMemberName(activeMemberId)
     : 'ملفات غير منسوبة لشركة';
+  const activeHrRecords = useMemo(
+    () => hrRecords.filter((record) => record.companyId === (activeMemberId || '__unassigned')),
+    [hrRecords, activeMemberId]
+  );
+
+  const updateHrField = (field, value) => {
+    setHrForm((current) => ({ ...current, [field]: value }));
+  };
+
+  const saveHrRecord = (event) => {
+    event.preventDefault();
+    if (!hrForm.residenceNumber.trim() || !hrForm.contractNumber.trim() || !hrForm.fullName.trim()) {
+      addToast('يرجى إدخال رقم الإقامة ورقم العقد والإسم واللقب.', 'warning');
+      return;
+    }
+
+    const record = {
+      id: typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `hr-${Date.now()}`,
+      companyId: activeMemberId || '__unassigned',
+      ...Object.fromEntries(
+        Object.entries(hrForm).map(([key, value]) => [key, String(value).trim()])
+      ),
+      createdAt: new Date().toISOString(),
+    };
+    const nextRecords = [record, ...hrRecords];
+    setHrRecords(nextRecords);
+    localStorage.setItem('hr_records_v1', JSON.stringify(nextRecords));
+    setHrForm({
+      residenceNumber: '',
+      contractNumber: '',
+      nationality: '',
+      fullName: '',
+      qiwaRegistered: 'نعم',
+      saudiSocialInsurance: 'نعم',
+      contractType: 'عامل',
+    });
+    addToast('تمت إضافة بيانات الموظف بنجاح.', 'success');
+  };
+
+  const deleteHrRecord = (recordId) => {
+    const nextRecords = hrRecords.filter((record) => record.id !== recordId);
+    setHrRecords(nextRecords);
+    localStorage.setItem('hr_records_v1', JSON.stringify(nextRecords));
+    addToast('تم حذف سجل الموارد البشرية.', 'success');
+  };
+
+  const downloadHrPdf = async () => {
+    if (activeHrRecords.length === 0) {
+      addToast('أضف موظفاً واحداً على الأقل قبل تنزيل تقرير PDF.', 'warning');
+      return;
+    }
+    try {
+      await exportHumanResourcesPdf({
+        records: activeHrRecords,
+        companyName: activeCompanyText,
+      });
+      addToast('تم تنزيل تقرير الموارد البشرية بصيغة PDF.', 'success');
+    } catch (error) {
+      addToast(`تعذر إنشاء ملف PDF: ${error.message}`, 'error');
+    }
+  };
 
   const navigateToSection = (_id, navId = _id) => {
     setActiveNav(navId);
@@ -578,7 +659,8 @@ export function AuditWorkspacePage() {
       navId === 'dashboard' ||
       navId === 'documents' ||
       navId === 'discrepancies' ||
-      navId === 'asset-tag'
+      navId === 'asset-tag' ||
+      navId === 'human-resources'
     ) {
       setArchiveCategory('all');
     }
@@ -590,6 +672,7 @@ export function AuditWorkspacePage() {
     { id: 'documents', label: 'سجل المتابعة والفواتير', target: 'invoice-register', icon: Receipt },
     { id: 'discrepancies', label: 'التناقضات والمكررات', target: 'discrepancies-section', icon: AlertTriangle },
     { id: 'asset-tag', label: 'بطاقة الأصول والباركود', target: 'asset-tag-section', icon: Tag },
+    { id: 'human-resources', label: 'الموارد البشرية', target: 'human-resources-section', icon: Users },
   ];
 
   const renderUploadDropzone = (targetFolder = null) => (
@@ -1337,6 +1420,179 @@ export function AuditWorkspacePage() {
               onDeleteDoc={setDeleteTarget}
               onToast={addToast}
             />
+          )}
+
+          {activeNav === 'human-resources' && (
+            <div id="human-resources-section" className="space-y-5">
+              <section className="rounded-2xl bg-white p-5 sm:p-7 shadow-xs ring-1 ring-slate-900/5">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0f294a] text-white">
+                      <Users className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-lg font-extrabold text-[#0f294a]">الموارد البشرية</h2>
+                      <p className="mt-1 text-xs text-slate-500">
+                        بيانات الموظفين والعقود المسجلة لدى {activeCompanyText}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-sky-50 px-3 py-1 text-xs font-bold text-[#0f294a] ring-1 ring-sky-200">
+                      {activeHrRecords.length} موظف
+                    </span>
+                    <button
+                      type="button"
+                      onClick={downloadHrPdf}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition-colors"
+                    >
+                      <Download className="h-4 w-4" />
+                      تنزيل النموذج PDF
+                    </button>
+                  </div>
+                </div>
+
+                <form onSubmit={saveHrRecord} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                  <label className="space-y-1.5 sm:col-span-2 xl:col-span-1">
+                    <span className="text-xs font-bold text-slate-700">الإسم واللقب</span>
+                    <input
+                      type="text"
+                      value={hrForm.fullName}
+                      onChange={(event) => updateHrField('fullName', event.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
+                      placeholder="أدخل الإسم واللقب"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-xs font-bold text-slate-700">رقم الإقامة</span>
+                    <input
+                      type="text"
+                      value={hrForm.residenceNumber}
+                      onChange={(event) => updateHrField('residenceNumber', event.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
+                      placeholder="أدخل رقم الإقامة"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-xs font-bold text-slate-700">رقم العقد</span>
+                    <input
+                      type="text"
+                      value={hrForm.contractNumber}
+                      onChange={(event) => updateHrField('contractNumber', event.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
+                      placeholder="أدخل رقم العقد"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-xs font-bold text-slate-700">الجنسية</span>
+                    <input
+                      type="text"
+                      value={hrForm.nationality}
+                      onChange={(event) => updateHrField('nationality', event.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
+                      placeholder="أدخل الجنسية"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-xs font-bold text-slate-700">مسجل في منصة قوى؟</span>
+                    <select
+                      value={hrForm.qiwaRegistered}
+                      onChange={(event) => updateHrField('qiwaRegistered', event.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
+                    >
+                      <option value="نعم">نعم</option>
+                      <option value="لا">لا</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-xs font-bold text-slate-700">ضمان إجتماعي في السعودية؟</span>
+                    <select
+                      value={hrForm.saudiSocialInsurance}
+                      onChange={(event) => updateHrField('saudiSocialInsurance', event.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
+                    >
+                      <option value="نعم">نعم</option>
+                      <option value="لا">لا</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-xs font-bold text-slate-700">نوع العقد</span>
+                    <select
+                      value={hrForm.contractType}
+                      onChange={(event) => updateHrField('contractType', event.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
+                    >
+                      <option value="متدرب">متدرب</option>
+                      <option value="عامل">عامل</option>
+                    </select>
+                  </label>
+                  <div className="flex items-end sm:col-span-2 xl:col-span-3">
+                    <button
+                      type="submit"
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f294a] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#173b69] transition-colors sm:w-auto"
+                    >
+                      <Plus className="h-4 w-4" />
+                      إضافة الموظف
+                    </button>
+                  </div>
+                </form>
+              </section>
+
+              <section className="overflow-hidden rounded-2xl bg-white shadow-xs ring-1 ring-slate-900/5">
+                <div className="border-b border-slate-200 px-5 py-4">
+                  <h3 className="text-sm font-extrabold text-slate-900">سجل الموظفين</h3>
+                </div>
+                {activeHrRecords.length === 0 ? (
+                  <div className="px-5 py-10 text-center text-sm text-slate-500">
+                    لا توجد بيانات موظفين بعد. أضف أول موظف من النموذج أعلاه.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[900px] text-right text-xs">
+                      <thead className="bg-slate-50 text-slate-600">
+                        <tr>
+                          <th className="px-4 py-3 font-bold">الإسم واللقب</th>
+                          <th className="px-4 py-3 font-bold">رقم الإقامة</th>
+                          <th className="px-4 py-3 font-bold">رقم العقد</th>
+                          <th className="px-4 py-3 font-bold">الجنسية</th>
+                          <th className="px-4 py-3 font-bold">قوى</th>
+                          <th className="px-4 py-3 font-bold">الضمان الاجتماعي</th>
+                          <th className="px-4 py-3 font-bold">نوع العقد</th>
+                          <th className="px-4 py-3 font-bold">إجراء</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {activeHrRecords.map((record) => (
+                          <tr key={record.id} className="hover:bg-slate-50/60">
+                            <td className="px-4 py-3 font-bold text-slate-900">{record.fullName}</td>
+                            <td className="px-4 py-3 font-mono">{record.residenceNumber}</td>
+                            <td className="px-4 py-3 font-mono">{record.contractNumber}</td>
+                            <td className="px-4 py-3">{record.nationality || '—'}</td>
+                            <td className="px-4 py-3">{record.qiwaRegistered}</td>
+                            <td className="px-4 py-3">{record.saudiSocialInsurance}</td>
+                            <td className="px-4 py-3">
+                              <span className="rounded-full bg-sky-50 px-2 py-1 font-bold text-[#0f294a]">
+                                {record.contractType}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">
+                              <button
+                                type="button"
+                                onClick={() => deleteHrRecord(record.id)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50"
+                                aria-label={`حذف ${record.fullName}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </div>
           )}
 
           {/* Dedicated Simple Archive Section View (upload & save only, no tax/audit calculations) */}
