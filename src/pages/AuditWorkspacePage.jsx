@@ -16,6 +16,7 @@ import {
   FileSpreadsheet,
   FolderCheck,
   FolderOpen,
+  Languages,
   Layers,
   Loader2,
   Menu,
@@ -148,7 +149,13 @@ export function AuditWorkspacePage() {
   const assignDocumentsToArchive = useAppStore((s) => s.assignDocumentsToArchive);
   const autoClassifyArchiveDocuments = useAppStore((s) => s.autoClassifyArchiveDocuments);
   const clearCurrentMemberDocuments = useAppStore((s) => s.clearCurrentMemberDocuments);
+  const setLanguage = useAppStore((s) => s.setLanguage);
   const addToast = useAppStore((s) => s.addToast);
+
+  const language = settings.language || 'ar';
+  const isEn = language === 'en';
+  const tr = (ar, en) => (isEn ? en : ar);
+  const toggleLanguage = () => setLanguage(isEn ? 'ar' : 'en');
 
   const [dragActive, setDragActive] = useState(false);
   const [splitPdfPages, setSplitPdfPages] = useState(false);
@@ -592,12 +599,12 @@ export function AuditWorkspacePage() {
   };
 
   const mainNavItems = [
-    { id: 'dashboard', label: 'لوحة التدقيق والتقارير', target: 'dashboard-section', icon: BarChart3 },
-    { id: 'documents', label: 'سجل المتابعة والفواتير', target: 'invoice-register', icon: Receipt },
-    { id: 'discrepancies', label: 'التناقضات والمكررات', target: 'discrepancies-section', icon: AlertTriangle },
-    { id: 'asset-tag', label: 'بطاقة الأصول والباركود', target: 'asset-tag-section', icon: Tag },
-    { id: 'human-resources', label: 'الموارد البشرية', target: 'human-resources-section', icon: Users },
-    { id: 'payroll', label: 'كشف الرواتب', target: 'payroll-section', icon: Wallet },
+    { id: 'dashboard', label: tr('لوحة التدقيق والتقارير', 'Audit & Reports'), target: 'dashboard-section', icon: BarChart3 },
+    { id: 'documents', label: tr('سجل المتابعة والفواتير', 'Invoices & Ledger'), target: 'invoice-register', icon: Receipt },
+    { id: 'discrepancies', label: tr('التناقضات والمكررات', 'Discrepancies'), target: 'discrepancies-section', icon: AlertTriangle },
+    { id: 'asset-tag', label: tr('بطاقة الأصول والباركود', 'Asset Tag & Barcode'), target: 'asset-tag-section', icon: Tag },
+    { id: 'human-resources', label: tr('الموارد البشرية', 'Human Resources'), target: 'human-resources-section', icon: Users },
+    { id: 'payroll', label: tr('كشف الرواتب', 'Payroll'), target: 'payroll-section', icon: Wallet },
   ];
 
   const renderUploadDropzone = (targetFolder = null) => (
@@ -628,8 +635,14 @@ export function AuditWorkspacePage() {
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm sm:text-base font-bold text-slate-900">
                 {targetFolder
-                  ? `اسحب وأفلت الفواتير أو الملفات (PDF, JPG, PNG, WEBP) أو اضغط للرفع والحفظ في «${targetFolder.shortLabel}»`
-                  : 'اسحب وأفلت عدة ملفات للفواتير والإيصالات (PDF, JPG, PNG) أو اضغط للاستيراد'}
+                  ? tr(
+                      `اسحب وأفلت الفواتير أو الملفات (PDF, JPG, PNG, WEBP) أو اضغط للرفع والحفظ في «${targetFolder.shortLabel}»`,
+                      `Drag & drop invoices or files (PDF, JPG, PNG, WEBP) or click to upload into "${targetFolder.shortLabel}"`
+                    )
+                  : tr(
+                      'اسحب وأفلت عدة ملفات للفواتير والإيصالات (PDF, JPG, PNG) أو اضغط للاستيراد',
+                      'Drag & drop multiple invoices & receipts (PDF, JPG, PNG) or click to import'
+                    )}
               </span>
               {targetFolder && (
                 <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-[10.5px] font-bold text-[#0f294a]">
@@ -639,8 +652,14 @@ export function AuditWorkspacePage() {
             </div>
             <p className="text-xs text-slate-500 mt-1">
               {targetFolder
-                ? 'حفظ مباشر وسريع للملفات داخل هذا القسم بدون قراءة آلية أو حسابات ضريبية.'
-                : 'يمكنك تحديد أو سحب عدة ملفات معاً دفعة واحدة — قراءة مباشرة، تدقيق ضريبي آلي، وتوليد التسمية القياسية تلقائياً.'}
+                ? tr(
+                    'حفظ مباشر وسريع للملفات داخل هذا القسم بدون قراءة آلية أو حسابات ضريبية.',
+                    'Fast direct file archiving in this folder without automated OCR or tax calculations.'
+                  )
+                : tr(
+                    'يمكنك تحديد أو سحب عدة ملفات معاً دفعة واحدة — قراءة مباشرة، تدقيق ضريبي آلي، وتوليد التسمية القياسية تلقائياً.',
+                    'Select or drop multiple files at once — instant OCR/AI reading, automated VAT audit, and standard naming.'
+                  )}
             </p>
           </div>
         </div>
@@ -689,12 +708,12 @@ export function AuditWorkspacePage() {
   );
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#f3f6fa] text-slate-900 flex">
+    <div dir={isEn ? 'ltr' : 'rtl'} className="min-h-screen bg-[#f3f6fa] text-slate-900 flex">
       {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
         <button
           type="button"
-          aria-label="إغلاق القائمة الجانبية"
+          aria-label={tr('إغلاق القائمة الجانبية', 'Close sidebar')}
           onClick={() => setSidebarOpen(false)}
           className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
         />
@@ -702,8 +721,12 @@ export function AuditWorkspacePage() {
 
       {/* Executive Deep-Navy Sidebar */}
       <aside
-        className={`fixed lg:sticky top-0 right-0 z-50 lg:z-30 h-screen w-[276px] shrink-0 bg-[#0b1e36] text-slate-100 flex flex-col border-l border-slate-800/80 shadow-2xl lg:shadow-none transition-transform duration-200 ${
-          sidebarOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
+        className={`fixed lg:sticky top-0 ${isEn ? 'left-0 border-r' : 'right-0 border-l'} z-50 lg:z-30 h-screen w-[276px] shrink-0 bg-[#0b1e36] text-slate-100 flex flex-col border-slate-800/80 shadow-2xl lg:shadow-none transition-transform duration-200 ${
+          sidebarOpen
+            ? 'translate-x-0'
+            : isEn
+            ? '-translate-x-full lg:translate-x-0'
+            : 'translate-x-full lg:translate-x-0'
         }`}
       >
         {/* Brand Header */}
@@ -714,7 +737,7 @@ export function AuditWorkspacePage() {
             </div>
             <div>
               <div className="text-sm font-extrabold tracking-tight text-white">
-                المدقق الذكي
+                {tr('المدقق الذكي', 'Smart Auditor')}
               </div>
               <div className="text-[11px] text-sky-300/80 font-medium">
                 ZATCA &amp; Zakat Audit Suite
@@ -725,7 +748,7 @@ export function AuditWorkspacePage() {
             type="button"
             onClick={() => setSidebarOpen(false)}
             className="lg:hidden rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
-            aria-label="إغلاق القائمة"
+            aria-label={tr('إغلاق القائمة', 'Close menu')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -736,11 +759,11 @@ export function AuditWorkspacePage() {
           <div className="flex items-center justify-between text-[11px] text-sky-200/80 mb-1.5 font-semibold">
             <span className="inline-flex items-center gap-1.5">
               <Building2 className="h-3.5 w-3.5 text-sky-400" />
-              الشركة النشطة (للعمل عليها)
+              {tr('الشركة النشطة (للعمل عليها)', 'Active Company')}
             </span>
             {activeMemberId && (
               <span className="font-mono text-[10px] rounded-full bg-emerald-500/20 text-emerald-300 px-2 py-0.5">
-                {currentMemberDocCount} ملف
+                {currentMemberDocCount} {tr('ملف', 'files')}
               </span>
             )}
           </div>
@@ -748,10 +771,10 @@ export function AuditWorkspacePage() {
             <select
               value={activeMemberId}
               onChange={(event) => handleSelectCompany(event.target.value)}
-              aria-label="اختر الشركة النشطة"
+              aria-label={tr('اختر الشركة النشطة', 'Select active company')}
               className="flex-1 min-w-0 rounded-xl border border-white/15 bg-[#112a4b] px-3 py-2 text-xs font-semibold text-white focus:border-sky-400 focus:outline-none"
             >
-              <option value="">— اختر الشركة للعمل عليها —</option>
+              <option value="">{tr('— اختر الشركة للعمل عليها —', '— Select Active Company —')}</option>
               {companies.map((member) => (
                 <option key={member.id} value={member.id}>
                   {member.name}
@@ -761,8 +784,8 @@ export function AuditWorkspacePage() {
             <button
               type="button"
               onClick={() => setAddingProject((prev) => !prev)}
-              aria-label="إضافة مشروع جديد"
-              title="إضافة مشروع جديد"
+              aria-label={tr('إضافة مشروع جديد', 'Add new project')}
+              title={tr('إضافة مشروع جديد', 'Add new project')}
               className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border border-sky-400/35 bg-sky-500/20 text-sky-200 hover:bg-sky-500/35 hover:text-white transition-colors"
             >
               <Plus className="h-4 w-4" />
@@ -780,7 +803,7 @@ export function AuditWorkspacePage() {
                     setNewProjectName('');
                   }
                 }}
-                placeholder="اسم المشروع / الشركة الجديدة..."
+                placeholder={tr('اسم المشروع / الشركة الجديدة...', 'New project / company name...')}
                 autoFocus
                 className="flex-1 min-w-0 rounded-lg border border-sky-400/40 bg-[#0b1e36] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 focus:border-sky-300 focus:outline-none"
               />
@@ -788,7 +811,7 @@ export function AuditWorkspacePage() {
                 type="submit"
                 className="rounded-lg bg-sky-500 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-sky-400 transition-colors shrink-0"
               >
-                إضافة
+                {tr('إضافة', 'Add')}
               </button>
               <button
                 type="button"
@@ -796,7 +819,7 @@ export function AuditWorkspacePage() {
                   setAddingProject(false);
                   setNewProjectName('');
                 }}
-                aria-label="إلغاء إضافة المشروع"
+                aria-label={tr('إلغاء إضافة المشروع', 'Cancel')}
                 className="rounded-lg border border-white/15 px-1.5 py-1.5 text-slate-300 hover:bg-white/10 hover:text-white shrink-0"
               >
                 <X className="h-3.5 w-3.5" />
@@ -809,7 +832,7 @@ export function AuditWorkspacePage() {
         <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
           <div>
             <div className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              التنقل الرئيسي
+              {tr('التنقل الرئيسي', 'Main Navigation')}
             </div>
             <div className="space-y-1">
               {mainNavItems.map((item) => {
@@ -820,7 +843,7 @@ export function AuditWorkspacePage() {
                     key={item.id}
                     type="button"
                     onClick={() => navigateToSection(item.target, item.id)}
-                    className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-right text-xs font-semibold transition-all ${
+                    className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 ${isEn ? 'text-left' : 'text-right'} text-xs font-semibold transition-all ${
                       active
                         ? 'bg-gradient-to-l from-sky-500/25 to-sky-400/10 text-white ring-1 ring-sky-400/30 shadow-xs'
                         : 'text-slate-300 hover:bg-white/5 hover:text-white'
@@ -843,7 +866,7 @@ export function AuditWorkspacePage() {
                   type="button"
                   onClick={() => setArchiveNavOpen((prev) => !prev)}
                   aria-expanded={archiveNavOpen}
-                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-right text-xs font-semibold transition-all ${
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 ${isEn ? 'text-left' : 'text-right'} text-xs font-semibold transition-all ${
                     selectedFolderMeta || archiveNavOpen
                       ? 'bg-gradient-to-l from-sky-500/20 to-sky-400/10 text-white ring-1 ring-sky-400/25'
                       : 'text-slate-300 hover:bg-white/5 hover:text-white'
@@ -855,7 +878,7 @@ export function AuditWorkspacePage() {
                         selectedFolderMeta || archiveNavOpen ? 'text-sky-300' : 'text-slate-400'
                       }`}
                     />
-                    <span className="truncate">الأرشيف المالي</span>
+                    <span className="truncate">{tr('الأرشيف المالي', 'Financial Archive')}</span>
                   </span>
                   <ChevronDown
                     className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-200 ${
@@ -865,7 +888,7 @@ export function AuditWorkspacePage() {
                 </button>
 
                 {archiveNavOpen && (
-                  <div className="mt-1 mr-3 pr-2 border-r border-white/10 space-y-0.5">
+                  <div className={`mt-1 ${isEn ? 'ml-3 pl-2 border-l' : 'mr-3 pr-2 border-r'} border-white/10 space-y-0.5`}>
                     {ARCHIVE_CATEGORIES.map((category) => {
                       const active = activeNav === category.id;
                       const folderCount = companyDocs.filter(
@@ -876,13 +899,13 @@ export function AuditWorkspacePage() {
                           key={category.id}
                           type="button"
                           onClick={() => navigateToSection(category.id, category.id)}
-                          className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-right text-[11.5px] font-medium transition-all ${
+                          className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 ${isEn ? 'text-left' : 'text-right'} text-[11.5px] font-medium transition-all ${
                             active
                               ? 'bg-sky-500/25 text-white ring-1 ring-sky-400/30 font-bold'
                               : 'text-slate-300 hover:bg-white/5 hover:text-white'
                           }`}
                         >
-                          <span className="truncate">{category.shortLabel}</span>
+                          <span className="truncate">{isEn ? (category.enLabel || category.shortLabel) : category.shortLabel}</span>
                           <span
                             className={`font-mono text-[10px] rounded-full px-1.5 py-0.5 shrink-0 ${
                               active
@@ -907,11 +930,11 @@ export function AuditWorkspacePage() {
           <div className="flex items-center justify-between font-semibold text-slate-300 mb-0.5">
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-              تخزين محلي آمن
+              {tr('تخزين محلي آمن', 'Secure Local Storage')}
             </span>
             <span className="font-mono text-[10px] text-slate-500">IndexedDB</span>
           </div>
-          اختر الشركة لتنظيم الفواتير والأرشفة والنسخ الاحتياطي.
+          {tr('اختر الشركة لتنظيم الفواتير والأرشفة والنسخ الاحتياطي.', 'Select a company to manage invoices, archives, and backups.')}
         </div>
       </aside>
 
@@ -925,14 +948,14 @@ export function AuditWorkspacePage() {
                 type="button"
                 onClick={() => setSidebarOpen(true)}
                 className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                aria-label="فتح القائمة الجانبية"
+                aria-label={tr('فتح القائمة الجانبية', 'Open sidebar')}
               >
                 <Menu className="h-4 w-4" />
               </button>
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
-                    مركز التدقيق المالي والأرشفة الرقمية
+                    {tr('مركز التدقيق المالي والأرشفة الرقمية', 'Financial Audit & Digital Archive Center')}
                   </h1>
                   <span
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ring-1 ring-inset ${
@@ -944,16 +967,30 @@ export function AuditWorkspacePage() {
                     <Sparkles className="h-3 w-3" />
                     {geminiActive
                       ? `Gemini (${settings.geminiModel || 'gemini-3.5-flash-lite'})`
-                      : 'المعالج المحلي OCR'}
+                      : tr('المعالج المحلي OCR', 'Local OCR Engine')}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  المنشأة: <strong className="text-slate-700">{effectiveSettings.companyName || 'المشروع العام'}</strong> · ضريبة القيمة المضافة <span className="font-mono">%{vatRatePct}</span> · التوافق مع ZATCA والزكاة
+                  {tr('المنشأة:', 'Company:')}{' '}
+                  <strong className="text-slate-700">{effectiveSettings.companyName || tr('المشروع العام', 'General Project')}</strong> ·{' '}
+                  {tr('ضريبة القيمة المضافة', 'VAT')} <span className="font-mono">{vatRatePct}%</span> ·{' '}
+                  {tr('التوافق مع ZATCA والزكاة', 'ZATCA & Zakat Compliant')}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleLanguage}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-extrabold text-[#0f294a] hover:bg-sky-100 transition-colors"
+                title={tr('التبديل إلى اللغة الإنجليزية', 'Switch to Arabic')}
+                aria-label={tr('تغيير اللغة إلى الإنجليزية', 'Switch language to Arabic')}
+              >
+                <Languages className="h-4 w-4 text-sky-700" />
+                <span>{isEn ? 'العربية' : 'English'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() =>
@@ -965,7 +1002,7 @@ export function AuditWorkspacePage() {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f294a] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#173b69] shadow-sm transition-colors"
               >
                 <UploadCloud className="h-4 w-4" />
-                استيراد فواتير
+                {tr('استيراد فواتير', 'Import Invoices')}
               </button>
 
               <button
@@ -974,7 +1011,7 @@ export function AuditWorkspacePage() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors"
               >
                 <FileSpreadsheet className="h-4 w-4" />
-                الفهرس Excel
+                {tr('الفهرس Excel', 'Excel Index')}
               </button>
 
               <button
@@ -983,27 +1020,27 @@ export function AuditWorkspacePage() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
               >
                 <FileDown className="h-4 w-4 text-[#0f294a]" />
-                تقرير PDF
+                {tr('تقرير PDF', 'PDF Report')}
               </button>
 
               <button
                 type="button"
                 onClick={handleCopyMarkdown}
                 className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
-                title="نسخ التقرير بصيغة Markdown"
+                title={tr('نسخ التقرير بصيغة Markdown', 'Copy Markdown Report')}
               >
                 <Copy className="h-4 w-4 text-slate-500" />
-                نسخ MD
+                {tr('نسخ MD', 'Copy MD')}
               </button>
 
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
-                title="إعدادات التدقيق ومفتاح Gemini"
+                title={tr('إعدادات التدقيق ومفتاح Gemini', 'Audit & Gemini Settings')}
               >
                 <Settings className="h-4 w-4 text-slate-600" />
-                <span className="hidden sm:inline">الإعدادات</span>
+                <span className="hidden sm:inline">{tr('الإعدادات', 'Settings')}</span>
               </button>
 
               {currentMemberDocCount > 0 && (
@@ -1011,10 +1048,10 @@ export function AuditWorkspacePage() {
                   type="button"
                   onClick={() => setResetConfirmOpen(true)}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-colors"
-                  title="حذف ملفات الشركة الحالية"
+                  title={tr('حذف ملفات الشركة الحالية', 'Clear current company files')}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span className="hidden xl:inline">حذف ملفات الشركة</span>
+                  <span className="hidden xl:inline">{tr('حذف ملفات الشركة', 'Clear Files')}</span>
                 </button>
               )}
             </div>
@@ -1068,9 +1105,9 @@ export function AuditWorkspacePage() {
             <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 flex flex-col justify-between">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <span className="text-xs font-semibold text-slate-500">إجمالي المصروفات المعتمدة (TTC)</span>
+                  <span className="text-xs font-semibold text-slate-500">{tr('إجمالي المصروفات المعتمدة (TTC)', 'Total Approved Expenses (TTC)')}</span>
                   <div className="mt-2 text-2xl font-extrabold text-slate-900 font-mono tracking-tight">
-                    {formatCurrency(summaryCards.totalExpensesTTC, currency)}
+                    {formatCurrency(summaryCards.totalExpensesTTC, isEn ? 'SAR' : currency)}
                   </div>
                 </div>
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-[#0f294a]">
@@ -1078,17 +1115,17 @@ export function AuditWorkspacePage() {
                 </div>
               </div>
               <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                <span>موثقة بضريبة: <strong className="text-slate-800 font-mono">{formatCurrency(finalSummary.expensesSupportedByTaxInvoices, currency)}</strong></span>
-                <span className="text-amber-700 font-mono">{formatCurrency(finalSummary.expensesSupportedOnlyByPosReceipts, currency)} POS</span>
+                <span>{tr('موثقة بضريبة:', 'Tax Invoices:')} <strong className="text-slate-800 font-mono">{formatCurrency(finalSummary.expensesSupportedByTaxInvoices, isEn ? 'SAR' : currency)}</strong></span>
+                <span className="text-amber-700 font-mono">{formatCurrency(finalSummary.expensesSupportedOnlyByPosReceipts, isEn ? 'SAR' : currency)} POS</span>
               </div>
             </div>
 
             <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 flex flex-col justify-between">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <span className="text-xs font-semibold text-slate-500">ضريبة القيمة المضافة المؤكدة (%{vatRatePct})</span>
+                  <span className="text-xs font-semibold text-slate-500">{tr(`ضريبة القيمة المضافة المؤكدة (%${vatRatePct})`, `Confirmed VAT (${vatRatePct}%)`)}</span>
                   <div className="mt-2 text-2xl font-extrabold text-emerald-700 font-mono tracking-tight">
-                    {formatCurrency(summaryCards.totalVAT, currency)}
+                    {formatCurrency(summaryCards.totalVAT, isEn ? 'SAR' : currency)}
                   </div>
                 </div>
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
@@ -1096,20 +1133,20 @@ export function AuditWorkspacePage() {
                 </div>
               </div>
               <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                <span>قبل الضريبة (HT): <strong className="text-slate-800 font-mono">{formatCurrency(summaryCards.totalAmountBeforeVatHT, currency)}</strong></span>
-                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">قابلة للاسترداد</span>
+                <span>{tr('قبل الضريبة (HT):', 'Before VAT (HT):')} <strong className="text-slate-800 font-mono">{formatCurrency(summaryCards.totalAmountBeforeVatHT, isEn ? 'SAR' : currency)}</strong></span>
+                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">{tr('قابلة للاسترداد', 'Recoverable')}</span>
               </div>
             </div>
 
             <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 flex flex-col justify-between">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <span className="text-xs font-semibold text-slate-500">حالة الامتثال والوثائق</span>
+                  <span className="text-xs font-semibold text-slate-500">{tr('حالة الامتثال والوثائق', 'Compliance & Documents')}</span>
                   <div className="mt-2 flex items-baseline gap-2">
                     <span className="text-2xl font-extrabold text-slate-900 font-mono">
                       {summaryCards.completeTaxInvoices}
                     </span>
-                    <span className="text-xs font-semibold text-emerald-700">فاتورة مكتملة</span>
+                    <span className="text-xs font-semibold text-emerald-700">{tr('فاتورة مكتملة', 'Complete Invoices')}</span>
                   </div>
                 </div>
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
@@ -1117,21 +1154,21 @@ export function AuditWorkspacePage() {
                 </div>
               </div>
               <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px]">
-                <span className="text-amber-700 font-semibold">إيصالات ناقصة: <span className="font-mono">{summaryCards.incompleteReceipts}</span></span>
-                <span className="text-rose-700 font-semibold">مراجعة: <span className="font-mono">{summaryCards.needsReviewCount}</span></span>
+                <span className="text-amber-700 font-semibold">{tr('إيصالات ناقصة:', 'Incomplete:')} <span className="font-mono">{summaryCards.incompleteReceipts}</span></span>
+                <span className="text-rose-700 font-semibold">{tr('مراجعة:', 'Review:')} <span className="font-mono">{summaryCards.needsReviewCount}</span></span>
               </div>
             </div>
 
             <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-900/5 flex flex-col justify-between">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <span className="text-xs font-semibold text-slate-500">العمليات الفريدة والمكررات</span>
+                  <span className="text-xs font-semibold text-slate-500">{tr('العمليات الفريدة والمكررات', 'Unique & Duplicate Files')}</span>
                   <div className="mt-2 flex items-baseline gap-2">
                     <span className="text-2xl font-extrabold text-slate-900 font-mono">
                       {summaryCards.uniqueTransactions}
                     </span>
                     <span className="text-xs font-semibold text-slate-500">
-                      من أصل {summaryCards.totalImportedDocuments} ملف
+                      {tr(`من أصل ${summaryCards.totalImportedDocuments} ملف`, `of ${summaryCards.totalImportedDocuments} files`)}
                     </span>
                   </div>
                 </div>
@@ -1140,8 +1177,8 @@ export function AuditWorkspacePage() {
                 </div>
               </div>
               <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px]">
-                <span className="text-purple-700 font-semibold">مكررة مستبعدة: <span className="font-mono">{summaryCards.duplicateDocuments}</span></span>
-                <span className="text-slate-500 font-mono">{summaryCards.taxInvoicesCount} فواتير + {summaryCards.posReceiptsCount} إيصالات</span>
+                <span className="text-purple-700 font-semibold">{tr('مكررة مستبعدة:', 'Duplicates:')} <span className="font-mono">{summaryCards.duplicateDocuments}</span></span>
+                <span className="text-slate-500 font-mono">{summaryCards.taxInvoicesCount} {tr('فواتير', 'inv')} + {summaryCards.posReceiptsCount} {tr('إيصالات', 'rec')}</span>
               </div>
             </div>
           </section>
@@ -1352,6 +1389,7 @@ export function AuditWorkspacePage() {
               key={activeMemberId || '__unassigned'}
               activeMemberId={activeMemberId}
               activeCompanyText={activeCompanyText}
+              language={language}
               addToast={addToast}
             />
           )}
@@ -1361,7 +1399,8 @@ export function AuditWorkspacePage() {
               key={activeMemberId || '__unassigned'}
               activeMemberId={activeMemberId}
               activeCompanyText={activeCompanyText}
-              currency={currency}
+              currency={isEn ? 'SAR' : currency}
+              language={language}
               addToast={addToast}
             />
           )}

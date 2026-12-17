@@ -47,7 +47,14 @@ function buildInitialOpenSections(contractKind) {
   return map;
 }
 
-export function HrContractsSection({ activeMemberId, activeCompanyText, addToast }) {
+export function HrContractsSection({
+  activeMemberId,
+  activeCompanyText,
+  language = 'ar',
+  addToast,
+}) {
+  const isEn = language === 'en';
+  const tr = (ar, en) => (isEn ? en : ar);
   const companyId = activeMemberId || '__unassigned';
 
   const [contracts, setContracts] = useState(() => loadStoredHrContracts());
@@ -337,7 +344,7 @@ export function HrContractsSection({ activeMemberId, activeCompanyText, addToast
   );
 
   return (
-    <div id="human-resources-section" className="space-y-5" dir="rtl">
+    <div id="human-resources-section" className="space-y-5" dir={isEn ? 'ltr' : 'rtl'}>
       {/* Top Header & KPI Summary */}
       <section className="rounded-2xl bg-white p-5 sm:p-6 shadow-xs ring-1 ring-slate-900/5">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
@@ -347,10 +354,13 @@ export function HrContractsSection({ activeMemberId, activeCompanyText, addToast
             </div>
             <div>
               <h2 className="text-lg font-extrabold text-[#0f294a]">
-                الموارد البشرية — إدارة العقود
+                {tr('الموارد البشرية — إدارة العقود', 'Human Resources — Contract Management')}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                إنشاء وحفظ وطباعة عقود العمل وعقود التدريب الخاصة بـ {activeCompanyText}
+                {tr(
+                  `إنشاء وحفظ وطباعة عقود العمل وعقود التدريب الخاصة بـ ${activeCompanyText}`,
+                  `Create, save, and print employment & training contracts for ${activeCompanyText}`
+                )}
               </p>
             </div>
           </div>
@@ -367,7 +377,7 @@ export function HrContractsSection({ activeMemberId, activeCompanyText, addToast
               ) : (
                 <Download className="h-4 w-4" />
               )}
-              تنزيل سجل العقود PDF
+              {tr('تنزيل سجل العقود PDF', 'Export Contracts PDF')}
             </button>
           </div>
         </div>
@@ -377,15 +387,15 @@ export function HrContractsSection({ activeMemberId, activeCompanyText, addToast
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700">
               <FileText className="h-3.5 w-3.5 text-slate-500" />
-              إجمالي العقود: {companyContracts.length}
+              {tr('إجمالي العقود:', 'Total Contracts:')} {companyContracts.length}
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-xl bg-sky-50 px-3 py-1.5 text-xs font-bold text-[#0f294a] ring-1 ring-sky-200/70">
               <Briefcase className="h-3.5 w-3.5 text-sky-700" />
-              عقود العمل: {employmentCount}
+              {tr('عقود العمل:', 'Employment:')} {employmentCount}
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 ring-1 ring-amber-200/70">
               <GraduationCap className="h-3.5 w-3.5 text-amber-700" />
-              عقود التدريب: {trainingCount}
+              {tr('عقود التدريب:', 'Training:')} {trainingCount}
             </span>
           </div>
 
@@ -400,7 +410,9 @@ export function HrContractsSection({ activeMemberId, activeCompanyText, addToast
               }`}
             >
               <FilePlus2 className="h-3.5 w-3.5" />
-              {editingId ? 'تعديل العقد الحالي' : 'إنشاء عقد جديد'}
+              {editingId
+                ? tr('تعديل العقد الحالي', 'Edit Current Contract')
+                : tr('إنشاء عقد جديد', 'New Contract')}
             </button>
             <button
               type="button"
@@ -412,7 +424,7 @@ export function HrContractsSection({ activeMemberId, activeCompanyText, addToast
               }`}
             >
               <Users className="h-3.5 w-3.5" />
-              سجل العقود المحفوظة ({companyContracts.length})
+              {tr(`سجل العقود المحفوظة (${companyContracts.length})`, `Saved Contracts (${companyContracts.length})`)}
             </button>
           </div>
         </div>

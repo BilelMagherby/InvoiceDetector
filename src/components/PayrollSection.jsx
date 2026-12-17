@@ -66,8 +66,11 @@ export function PayrollSection({
   activeMemberId,
   activeCompanyText,
   currency = 'ر.س',
+  language = 'ar',
   addToast,
 }) {
+  const isEn = language === 'en';
+  const tr = (ar, en) => (isEn ? en : ar);
   const companyId = activeMemberId || '__unassigned';
 
   const [records, setRecords] = useState(() => loadPayrollRecords());
@@ -161,19 +164,19 @@ export function PayrollSection({
     const numericVal = parseFloat(form.value);
 
     if (!trimmedName) {
-      addToast('يرجى إدخال الاسم.', 'warning');
+      addToast(tr('يرجى إدخال الاسم.', 'Please enter a name.'), 'warning');
       return;
     }
     if (!trimmedRole) {
-      addToast('يرجى إدخال الدور الوظيفي.', 'warning');
+      addToast(tr('يرجى إدخال الدور الوظيفي.', 'Please enter a role.'), 'warning');
       return;
     }
     if (!form.date) {
-      addToast('يرجى تحديد التاريخ.', 'warning');
+      addToast(tr('يرجى تحديد التاريخ.', 'Please select a date.'), 'warning');
       return;
     }
     if (Number.isNaN(numericVal) || numericVal < 0) {
-      addToast('يرجى إدخال قيمة صحيحة للراتب.', 'warning');
+      addToast(tr('يرجى إدخال قيمة صحيحة للراتب.', 'Please enter a valid value.'), 'warning');
       return;
     }
 
@@ -416,7 +419,7 @@ export function PayrollSection({
   };
 
   return (
-    <div id="payroll-section" className="space-y-5" dir="rtl">
+    <div id="payroll-section" className="space-y-5" dir={isEn ? 'ltr' : 'rtl'}>
       {/* Hidden input for quick inline row file uploads */}
       <input
         ref={rowFileInputRef}
@@ -434,9 +437,14 @@ export function PayrollSection({
               <Wallet className="h-6 w-6" />
             </div>
             <div>
-              <h2 className="text-lg font-extrabold text-[#0f294a]">كشف الرواتب</h2>
+              <h2 className="text-lg font-extrabold text-[#0f294a]">
+                {tr('كشف الرواتب', 'Payroll')}
+              </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                إدارة رواتب ومستحقات الموظفين والمرفقات وحالة نشاطهم لدى {activeCompanyText}
+                {tr(
+                  `إدارة رواتب ومستحقات الموظفين والمرفقات وحالة نشاطهم لدى ${activeCompanyText}`,
+                  `Manage employee salaries, attachments, and active status for ${activeCompanyText}`
+                )}
               </p>
             </div>
           </div>
@@ -453,7 +461,7 @@ export function PayrollSection({
               ) : (
                 <Download className="h-4 w-4" />
               )}
-              تنزيل كشف الرواتب PDF
+              {tr('تنزيل كشف الرواتب PDF', 'Export Payroll PDF')}
             </button>
             <button
               type="button"
@@ -461,7 +469,7 @@ export function PayrollSection({
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors"
             >
               <Printer className="h-4 w-4" />
-              طباعة
+              {tr('طباعة', 'Print')}
             </button>
           </div>
         </div>
@@ -469,27 +477,35 @@ export function PayrollSection({
         {/* Summary KPIs */}
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
-            <div className="text-xs font-bold text-slate-500">إجمالي الرواتب النشطة</div>
+            <div className="text-xs font-bold text-slate-500">
+              {tr('إجمالي الرواتب النشطة', 'Active Payroll Total')}
+            </div>
             <div className="mt-1.5 font-mono text-xl font-extrabold text-emerald-700">
               {formatNumber(stats.activeTotal)}{' '}
               <span className="text-xs font-sans">{currency}</span>
             </div>
           </div>
           <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
-            <div className="text-xs font-bold text-slate-500">إجمالي كافة الرواتب</div>
+            <div className="text-xs font-bold text-slate-500">
+              {tr('إجمالي كافة الرواتب', 'Total Payroll Value')}
+            </div>
             <div className="mt-1.5 font-mono text-xl font-extrabold text-[#0f294a]">
               {formatNumber(stats.grandTotal)}{' '}
               <span className="text-xs font-sans">{currency}</span>
             </div>
           </div>
           <div className="rounded-2xl border border-emerald-200/70 bg-emerald-50/50 p-4">
-            <div className="text-xs font-bold text-emerald-800">الموظفون النشطون</div>
+            <div className="text-xs font-bold text-emerald-800">
+              {tr('الموظفون النشطون', 'Active Employees')}
+            </div>
             <div className="mt-1.5 font-mono text-xl font-extrabold text-emerald-700">
               {stats.activeCount}
             </div>
           </div>
           <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
-            <div className="text-xs font-bold text-slate-500">غير النشطين</div>
+            <div className="text-xs font-bold text-slate-500">
+              {tr('غير النشطين', 'Inactive Employees')}
+            </div>
             <div className="mt-1.5 font-mono text-xl font-extrabold text-slate-700">
               {stats.inactiveCount}
             </div>
@@ -501,7 +517,9 @@ export function PayrollSection({
       <section className="rounded-2xl bg-white p-5 sm:p-6 shadow-xs ring-1 ring-slate-900/5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h3 className="text-sm font-extrabold text-[#0f294a]">
-            {editingId ? 'تعديل بيانات الراتب' : 'إضافة سجل جديد إلى كشف الرواتب'}
+            {editingId
+              ? tr('تعديل بيانات الراتب', 'Edit Payroll Record')
+              : tr('إضافة سجل جديد إلى كشف الرواتب', 'Add New Payroll Record')}
           </h3>
           {editingId && (
             <button
@@ -510,7 +528,7 @@ export function PayrollSection({
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
             >
               <X className="h-3.5 w-3.5" />
-              إلغاء التعديل
+              {tr('إلغاء التعديل', 'Cancel Edit')}
             </button>
           )}
         </div>
@@ -518,33 +536,33 @@ export function PayrollSection({
         <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
           <label className="space-y-1.5">
             <span className="text-xs font-bold text-slate-700">
-              الاسم <span className="text-rose-500">*</span>
+              {tr('الاسم', 'Name')} <span className="text-rose-500">*</span>
             </span>
             <input
               type="text"
               value={form.name}
               onChange={(e) => updateField('name', e.target.value)}
-              placeholder="اسم الموظف الكامل"
+              placeholder={tr('اسم الموظف الكامل', 'Full employee name')}
               className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
             />
           </label>
 
           <label className="space-y-1.5">
             <span className="text-xs font-bold text-slate-700">
-              الدور الوظيفي <span className="text-rose-500">*</span>
+              {tr('الدور الوظيفي', 'Role')} <span className="text-rose-500">*</span>
             </span>
             <input
               type="text"
               value={form.role}
               onChange={(e) => updateField('role', e.target.value)}
-              placeholder="مثال: مهندس / محاسب / مصمم"
+              placeholder={tr('مثال: مهندس / محاسب / مصمم', 'e.g. Engineer / Accountant')}
               className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
             />
           </label>
 
           <label className="space-y-1.5">
             <span className="text-xs font-bold text-slate-700">
-              التاريخ <span className="text-rose-500">*</span>
+              {tr('التاريخ', 'Date')} <span className="text-rose-500">*</span>
             </span>
             <input
               type="date"
@@ -556,7 +574,7 @@ export function PayrollSection({
 
           <label className="space-y-1.5">
             <span className="text-xs font-bold text-slate-700">
-              القيمة ({currency}) <span className="text-rose-500">*</span>
+              {tr('القيمة', 'Value')} ({currency}) <span className="text-rose-500">*</span>
             </span>
             <input
               type="number"
@@ -566,26 +584,31 @@ export function PayrollSection({
               value={form.value}
               onChange={(e) => updateField('value', e.target.value)}
               placeholder="0.00"
-              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-right font-mono text-sm focus:border-[#0f294a] focus:outline-none"
+              className={`w-full rounded-xl border border-slate-200 px-3.5 py-2.5 ${isEn ? 'text-left' : 'text-right'} font-mono text-sm focus:border-[#0f294a] focus:outline-none`}
             />
           </label>
 
           <label className="space-y-1.5">
-            <span className="text-xs font-bold text-slate-700">الحالة النشطة</span>
+            <span className="text-xs font-bold text-slate-700">
+              {tr('الحالة النشطة', 'Active Status')}
+            </span>
             <select
               value={form.active ? 'active' : 'inactive'}
               onChange={(e) => updateField('active', e.target.value === 'active')}
               className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm focus:border-[#0f294a] focus:outline-none"
             >
-              <option value="active">نشط</option>
-              <option value="inactive">غير نشط</option>
+              <option value="active">{tr('نشط', 'Active')}</option>
+              <option value="inactive">{tr('غير نشط', 'Inactive')}</option>
             </select>
           </label>
 
           {/* File Upload Field */}
           <div className="space-y-1.5 sm:col-span-2 xl:col-span-5">
             <span className="text-xs font-bold text-slate-700">
-              إرفاق ملف (إيصال تحويل بنكي / قسيمة راتب / PDF أو صورة أو Excel) — اختياري
+              {tr(
+                'إرفاق ملف (إيصال تحويل بنكي / قسيمة راتب / PDF أو صورة أو Excel) — اختياري',
+                'Attach File (Bank Transfer / Payslip / PDF, Image, or Excel) — Optional'
+              )}
             </span>
             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-3">
               <input
@@ -601,7 +624,9 @@ export function PayrollSection({
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[#0f294a]/20 bg-white px-3.5 py-2 text-xs font-bold text-[#0f294a] hover:bg-sky-50 transition-colors"
               >
                 <Upload className="h-4 w-4" />
-                {pendingFile || form.existingAttachment ? 'تغيير الملف' : 'اختر ملفاً للرفع'}
+                {pendingFile || form.existingAttachment
+                  ? tr('تغيير الملف', 'Change File')
+                  : tr('اختر ملفاً للرفع', 'Upload File')}
               </button>
 
               {pendingFile ? (
@@ -618,7 +643,7 @@ export function PayrollSection({
                       if (formFileInputRef.current) formFileInputRef.current.value = '';
                     }}
                     className="text-rose-600 hover:text-rose-800"
-                    title="إزالة الملف"
+                    title={tr('إزالة الملف', 'Remove file')}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -633,14 +658,17 @@ export function PayrollSection({
                     type="button"
                     onClick={() => updateField('existingAttachment', null)}
                     className="text-rose-600 hover:text-rose-800"
-                    title="إزالة المرفق"
+                    title={tr('إزالة المرفق', 'Remove attachment')}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               ) : (
                 <span className="text-xs text-slate-500">
-                  لم يتم اختيار ملف بعد (يدعم PDF، الصور، Excel، Word)
+                  {tr(
+                    'لم يتم اختيار ملف بعد (يدعم PDF، الصور، Excel، Word)',
+                    'No file selected (supports PDF, images, Excel, Word)'
+                  )}
                 </span>
               )}
             </div>
@@ -652,7 +680,9 @@ export function PayrollSection({
               className="inline-flex items-center gap-2 rounded-xl bg-[#0f294a] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#173b69] transition-colors"
             >
               {editingId ? <Save className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-              {editingId ? 'حفظ التعديلات' : 'إضافة إلى كشف الرواتب'}
+              {editingId
+                ? tr('حفظ التعديلات', 'Save Changes')
+                : tr('إضافة إلى كشف الرواتب', 'Add to Payroll')}
             </button>
           </div>
         </form>
@@ -663,9 +693,9 @@ export function PayrollSection({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
           <div className="flex flex-wrap items-center gap-2">
             {[
-              { id: 'all', label: `الكل (${stats.totalCount})` },
-              { id: 'active', label: `نشط (${stats.activeCount})` },
-              { id: 'inactive', label: `غير نشط (${stats.inactiveCount})` },
+              { id: 'all', label: tr(`الكل (${stats.totalCount})`, `All (${stats.totalCount})`) },
+              { id: 'active', label: tr(`نشط (${stats.activeCount})`, `Active (${stats.activeCount})`) },
+              { id: 'inactive', label: tr(`غير نشط (${stats.inactiveCount})`, `Inactive (${stats.inactiveCount})`) },
             ].map((item) => (
               <button
                 key={item.id}
@@ -683,13 +713,18 @@ export function PayrollSection({
           </div>
 
           <div className="relative w-full sm:w-72">
-            <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search
+              className={`pointer-events-none absolute ${isEn ? 'left-3' : 'right-3'} top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400`}
+            />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="بحث بالاسم، الدور الوظيفي، التاريخ، المرفق..."
-              className="w-full rounded-xl border border-slate-200 py-2 pr-9 pl-3 text-xs focus:border-[#0f294a] focus:outline-none"
+              placeholder={tr(
+                'بحث بالاسم، الدور الوظيفي، التاريخ، المرفق...',
+                'Search by name, role, date, attachment...'
+              )}
+              className={`w-full rounded-xl border border-slate-200 py-2 ${isEn ? 'pl-9 pr-3' : 'pr-9 pl-3'} text-xs focus:border-[#0f294a] focus:outline-none`}
             />
           </div>
         </div>
@@ -697,22 +732,28 @@ export function PayrollSection({
         {filteredRecords.length === 0 ? (
           <div className="px-6 py-12 text-center text-sm text-slate-500">
             {companyRecords.length === 0
-              ? 'لا توجد سجلات في كشف الرواتب بعد. أضف أول سجل من النموذج أعلاه.'
-              : 'لا توجد سجلات مطابقة للبحث أو التصفية الحالية.'}
+              ? tr(
+                  'لا توجد سجلات في كشف الرواتب بعد. أضف أول سجل من النموذج أعلاه.',
+                  'No payroll records yet. Add your first record using the form above.'
+                )
+              : tr(
+                  'لا توجد سجلات مطابقة للبحث أو التصفية الحالية.',
+                  'No records match the current search or filter.'
+                )}
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] text-right text-xs">
+            <table className={`w-full min-w-[920px] ${isEn ? 'text-left' : 'text-right'} text-xs`}>
               <thead className="bg-slate-50 text-slate-600">
                 <tr>
                   <th className="w-12 px-4 py-3 text-center font-bold">#</th>
-                  <th className="px-4 py-3 font-bold">الاسم</th>
-                  <th className="px-4 py-3 font-bold">الدور الوظيفي</th>
-                  <th className="px-4 py-3 font-bold">التاريخ</th>
-                  <th className="px-4 py-3 font-bold">القيمة</th>
-                  <th className="px-4 py-3 text-center font-bold">الحالة النشطة</th>
-                  <th className="px-4 py-3 font-bold">المرفق</th>
-                  <th className="px-4 py-3 text-center font-bold">الإجراءات</th>
+                  <th className="px-4 py-3 font-bold">{tr('الاسم', 'Name')}</th>
+                  <th className="px-4 py-3 font-bold">{tr('الدور الوظيفي', 'Role')}</th>
+                  <th className="px-4 py-3 font-bold">{tr('التاريخ', 'Date')}</th>
+                  <th className="px-4 py-3 font-bold">{tr('القيمة', 'Value')}</th>
+                  <th className="px-4 py-3 text-center font-bold">{tr('الحالة النشطة', 'Active Status')}</th>
+                  <th className="px-4 py-3 font-bold">{tr('المرفق', 'Attachment')}</th>
+                  <th className="px-4 py-3 text-center font-bold">{tr('الإجراءات', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -735,7 +776,7 @@ export function PayrollSection({
                       <button
                         type="button"
                         onClick={() => handleToggleActive(record.id)}
-                        title="اضغط لتغيير حالة النشاط"
+                        title={tr('اضغط لتغيير حالة النشاط', 'Click to toggle active status')}
                         className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold transition-colors ${
                           record.active
                             ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-100'
@@ -745,12 +786,12 @@ export function PayrollSection({
                         {record.active ? (
                           <>
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            نشط
+                            {tr('نشط', 'Active')}
                           </>
                         ) : (
                           <>
                             <XCircle className="h-3.5 w-3.5" />
-                            غير نشط
+                            {tr('غير نشط', 'Inactive')}
                           </>
                         )}
                       </button>
@@ -761,7 +802,7 @@ export function PayrollSection({
                           <button
                             type="button"
                             onClick={() => handlePreviewAttachment(record.attachment)}
-                            title={`معاينة ${record.attachment.fileName}`}
+                            title={`${tr('معاينة', 'Preview')} ${record.attachment.fileName}`}
                             className="inline-flex max-w-[160px] items-center gap-1 rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800 ring-1 ring-sky-200 hover:bg-sky-100"
                           >
                             <Eye className="h-3 w-3 shrink-0" />
@@ -770,7 +811,7 @@ export function PayrollSection({
                           <button
                             type="button"
                             onClick={() => handleDownloadAttachment(record.attachment)}
-                            title="تنزيل الملف"
+                            title={tr('تنزيل الملف', 'Download file')}
                             className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
                           >
                             <Download className="h-3 w-3" />
@@ -778,7 +819,7 @@ export function PayrollSection({
                           <button
                             type="button"
                             onClick={() => triggerRowUpload(record.id)}
-                            title="تبديل الملف"
+                            title={tr('تبديل الملف', 'Replace file')}
                             className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
                           >
                             <Upload className="h-3 w-3" />
@@ -791,7 +832,7 @@ export function PayrollSection({
                           className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:border-[#0f294a] hover:bg-sky-50 hover:text-[#0f294a] transition-colors"
                         >
                           <Upload className="h-3 w-3" />
-                          رفع ملف
+                          {tr('رفع ملف', 'Upload File')}
                         </button>
                       )}
                     </td>
@@ -800,7 +841,7 @@ export function PayrollSection({
                         <button
                           type="button"
                           onClick={() => handleEdit(record)}
-                          title="تعديل"
+                          title={tr('تعديل', 'Edit')}
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -808,7 +849,7 @@ export function PayrollSection({
                         <button
                           type="button"
                           onClick={() => setDeleteCandidate(record)}
-                          title="حذف"
+                          title={tr('حذف', 'Delete')}
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -820,14 +861,14 @@ export function PayrollSection({
               </tbody>
               <tfoot className="bg-sky-50/70 font-extrabold text-[#0f294a]">
                 <tr>
-                  <td colSpan={4} className="px-4 py-3 text-left">
-                    الإجمالي ({filteredRecords.length} سجل)
+                  <td colSpan={4} className={`px-4 py-3 ${isEn ? 'text-right' : 'text-left'}`}>
+                    {tr(`الإجمالي (${filteredRecords.length} سجل)`, `Total (${filteredRecords.length} records)`)}
                   </td>
                   <td className="px-4 py-3 font-mono">
                     {formatNumber(filteredTotal)} {currency}
                   </td>
                   <td colSpan={3} className="px-4 py-3 text-center text-[11px] text-emerald-700">
-                    إجمالي النشط: {formatNumber(stats.activeTotal)} {currency}
+                    {tr('إجمالي النشط:', 'Active Total:')} {formatNumber(stats.activeTotal)} {currency}
                   </td>
                 </tr>
               </tfoot>

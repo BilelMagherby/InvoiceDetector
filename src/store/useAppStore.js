@@ -203,6 +203,13 @@ export const useAppStore = create((set, get) => ({
     }
   },
 
+  setLanguage: (language) => {
+    const nextLang = language === 'en' ? 'en' : 'ar';
+    const nextSettings = { ...get().settings, language: nextLang };
+    saveSettings(nextSettings);
+    set({ settings: nextSettings });
+  },
+
   updateSettings: async (partialSettings) => {
     const nextSettings = { ...get().settings, ...partialSettings };
     saveSettings(nextSettings);
