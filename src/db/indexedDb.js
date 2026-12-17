@@ -122,6 +122,11 @@ export async function dbGetAllFileBlobs() {
   return db.getAll('fileBlobs');
 }
 
+export async function dbDeleteFileBlob(id) {
+  const db = await getDb();
+  return db.delete('fileBlobs', id);
+}
+
 // Clear & Restore
 export async function dbClearAll() {
   const db = await getDb();

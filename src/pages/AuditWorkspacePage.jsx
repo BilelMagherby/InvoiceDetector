@@ -31,6 +31,7 @@ import {
   Trash2,
   UploadCloud,
   Users,
+  Wallet,
   Wand2,
   X,
 } from 'lucide-react';
@@ -49,6 +50,7 @@ import { ConfirmModal } from '../components/ConfirmModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { HrContractsSection } from '../components/HrContractsSection';
 import { InvoiceEditModal } from '../components/InvoiceEditModal';
+import { PayrollSection } from '../components/PayrollSection';
 import { SettingsModal } from '../components/SettingsModal';
 import { AuditStatusText } from '../components/StatusBadge';
 import { AUDIT_STATUSES, DEFAULT_ESTABLISHMENT_VAT } from '../constants/auditConstants';
@@ -581,7 +583,8 @@ export function AuditWorkspacePage() {
       navId === 'documents' ||
       navId === 'discrepancies' ||
       navId === 'asset-tag' ||
-      navId === 'human-resources'
+      navId === 'human-resources' ||
+      navId === 'payroll'
     ) {
       setArchiveCategory('all');
     }
@@ -594,6 +597,7 @@ export function AuditWorkspacePage() {
     { id: 'discrepancies', label: 'التناقضات والمكررات', target: 'discrepancies-section', icon: AlertTriangle },
     { id: 'asset-tag', label: 'بطاقة الأصول والباركود', target: 'asset-tag-section', icon: Tag },
     { id: 'human-resources', label: 'الموارد البشرية', target: 'human-resources-section', icon: Users },
+    { id: 'payroll', label: 'كشف الرواتب', target: 'payroll-section', icon: Wallet },
   ];
 
   const renderUploadDropzone = (targetFolder = null) => (
@@ -1348,6 +1352,16 @@ export function AuditWorkspacePage() {
               key={activeMemberId || '__unassigned'}
               activeMemberId={activeMemberId}
               activeCompanyText={activeCompanyText}
+              addToast={addToast}
+            />
+          )}
+
+          {activeNav === 'payroll' && (
+            <PayrollSection
+              key={activeMemberId || '__unassigned'}
+              activeMemberId={activeMemberId}
+              activeCompanyText={activeCompanyText}
+              currency={currency}
               addToast={addToast}
             />
           )}
